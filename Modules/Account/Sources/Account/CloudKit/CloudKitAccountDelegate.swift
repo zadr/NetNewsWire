@@ -139,6 +139,11 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 		Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public)")
 		ActivityLog.shared.logCompletedActivity(owner: account.activityOwner, kind: .receiveCloudKitNotification)
 
+		// Like a refresh, don’t fetch the feed list before the account knows its iCloud record.
+		guard (try? await accountExternalID(for: account)) != nil else {
+			return
+		}
+
 		await withCheckedContinuation { continuation in
 			let op = CloudKitRemoteNotificationOperation(accountZone: accountZone, articlesZone: articlesZone, accountID: account.accountID, accountDisplayName: account.nameForDisplay, userInfo: userInfo)
 			op.completionBlock = { _ in
@@ -691,6 +696,14 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 
 		syncDatabase.resetAllSelectedForProcessing()
 
+		// Accounts that fetched feeds before knowing their iCloud record are missing them for good;
+		// fetch the whole feed list once to bring them back. Feeds already here are just updated.
+		let refetchedFeedListKey = "\(account.accountID)-refetchedFeedListForUnclaimedFeeds"
+		if account.externalID != nil && !UserDefaults.standard.bool(forKey: refetchedFeedListKey) {
+			accountZone.resetChangeToken()
+		}
+		UserDefaults.standard.set(true, forKey: refetchedFeedListKey)
+
 		// Check to see if this is a new account and initialize anything we need
 		if account.externalID == nil {
 			Task {
@@ -923,6 +936,10 @@ private extension CloudKitAccountDelegate {
 		// <https://github.com/Ranchero-Software/NetNewsWire/issues/4115>
 		do {
 			try await activityLog.logActivity(owner: owner, kind: .refreshFeedList, detail: fetchChangesDetail) {
+				// Top-level feeds belong to the account’s iCloud record. Fetched before the account knows
+				// that record, they were held for a container that never arrives, and the change token
+				// moved past them, so they never appeared.
+				_ = try await accountExternalID(for: account)
 				try await accountZone.fetchChangesInZone()
 			}
 		} catch {
