@@ -698,6 +698,14 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 		}
 		UserDefaults.standard.set(true, forKey: refetchedFeedListKey)
 
+		// While those feeds were missing, launch cleanup deleted their articles' read and starred
+		// statuses, and they weren't fetched again when the feeds came back. Fetch all statuses once.
+		let refetchedStatusesKey = "\(account.accountID)-refetchedStatusesForUnclaimedFeeds"
+		if account.externalID != nil && !UserDefaults.standard.bool(forKey: refetchedStatusesKey) {
+			articlesZone.resetChangeToken()
+		}
+		UserDefaults.standard.set(true, forKey: refetchedStatusesKey)
+
 		// Check to see if this is a new account and initialize anything we need
 		if account.externalID == nil {
 			Task {
