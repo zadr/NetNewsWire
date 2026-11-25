@@ -82,8 +82,10 @@ final class CloudKitSendStatusOperation: MainThreadOperation, @unchecked Sendabl
 
 	/// Returns the total number of statuses sent and the subset whose article content was also uploaded.
 	func selectForProcessing() async throws -> SendResult {
-		guard let syncStatuses = try? await syncDatabase.selectForProcessing(limit: blockSize),
-			  !syncStatuses.isEmpty else {
+		// A failed read is an error, not an empty queue — reporting it as “No statuses to send”
+		// hid statuses that never went out.
+		let syncStatuses = try await syncDatabase.selectForProcessing(limit: blockSize)
+		guard !syncStatuses.isEmpty else {
 			return (0, 0)
 		}
 
