@@ -854,6 +854,30 @@ private extension CloudKitAccountDelegate {
 		return externalID
 	}
 
+	/// Devices send only changes, so read and starred states that iCloud lost never reach the
+	/// other devices. Queue this device’s once — read and starred win where devices disagree.
+	func queueAllReadAndStarredStatusesOnce(for account: Account) async {
+		let queuedAllStatusesKey = "\(account.accountID)-requeuedAllReadAndStarredStatuses"
+		guard !UserDefaults.standard.bool(forKey: queuedAllStatusesKey) else {
+			return
+		}
+
+		var syncStatuses = Set<SyncStatus>()
+		for feed in account.flattenedFeeds() {
+			for article in await account.fetchArticlesAsync(.feed(feed)) {
+				if article.status.read {
+					syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .read, flag: true))
+				}
+				if article.status.starred {
+					syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .starred, flag: true))
+				}
+			}
+		}
+		await syncDatabase.insertStatuses(syncStatuses)
+		UserDefaults.standard.set(true, forKey: queuedAllStatusesKey)
+		Self.logger.info("CloudKitAccountDelegate: queued \(syncStatuses.count, privacy: .public) read and starred statuses to send once")
+	}
+
 	/// Fetches changes to the account’s folders and feeds. One at a time: a fetch that’s
 	/// already running, such as a refresh’s, finishes first.
 	func fetchAccountZoneChanges(for account: Account) async throws {
@@ -1190,6 +1214,7 @@ private extension CloudKitAccountDelegate {
 	/// Returns the number of statuses successfully sent, and whether any failed to send.
 	func sendArticleStatus(account: Account, showProgress: Bool) async throws -> (sentCount: Int, didFail: Bool) {
 		Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public)")
+		await queueAllReadAndStarredStatusesOnce(for: account)
 		return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(sentCount: Int, didFail: Bool), Error>) in
 			let op = CloudKitSendStatusOperation(account: account,
 												 articlesZone: articlesZone,
