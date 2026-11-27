@@ -177,10 +177,17 @@ function reloadArticleImage(imageSrc) {
 }
 
 // Replaces the transcript section’s contents, if the page is showing the given article.
-function updateTranscript(articleID, html) {
+// With revealsStatus, scrolls the transcription status to the middle of the view.
+// (The middle, since the iOS toolbars cover the view’s edges.)
+function updateTranscript(articleID, html, revealsStatus) {
 	const section = document.getElementById("nnw-transcript");
-	if (section && section.dataset.articleId === articleID) {
-		section.innerHTML = html;
+	if (!section || section.dataset.articleId !== articleID) {
+		return;
+	}
+	section.innerHTML = html;
+	const status = revealsStatus ? section.querySelector(".nnw-transcript-status") : null;
+	if (status) {
+		status.scrollIntoView({ behavior: "smooth", block: "center" });
 	}
 }
 

@@ -162,11 +162,13 @@ final class WebViewController: UIViewController {
 	}
 
 	/// Updates the transcript in place, so a playing episode keeps playing.
+	/// Shows the status when transcribing starts, so it’s clear that it did.
 	@objc func handleTranscriptionDidChange(_ notification: Notification) {
 		guard let article, article.articleID == notification.userInfo?[UserInfoKey.articleID] as? String else {
 			return
 		}
-		guard let javaScript = ArticleRenderer.updateTranscriptJavaScript(article: article) else {
+		let didStart = notification.userInfo?[UserInfoKey.transcriptionDidStart] as? Bool ?? false
+		guard let javaScript = ArticleRenderer.updateTranscriptJavaScript(article: article, revealsStatus: didStart) else {
 			return
 		}
 		webView?.evaluateJavaScript(javaScript)

@@ -12,7 +12,7 @@ import Transcription
 
 extension Notification.Name {
 	/// Posted when an article’s transcription starts, progresses, finishes, fails, or is canceled, or its transcript is deleted.
-	/// `userInfo[UserInfoKey.articleID]` is the article’s ID.
+	/// `userInfo[UserInfoKey.articleID]` is the article’s ID. `userInfo[UserInfoKey.transcriptionDidStart]` is true when it starts.
 	static let transcriptionDidChange = Notification.Name("TranscriptionDidChangeNotification")
 }
 
@@ -260,7 +260,7 @@ extension Notification.Name {
 			}
 		}
 		jobs[articleID] = Job(task: task, audioURL: audioURL, title: title)
-		postTranscriptionDidChange(articleID: articleID)
+		postTranscriptionDidChange(articleID: articleID, didStart: true)
 	}
 
 	/// Stops transcribing and deletes the downloaded audio. With an `error`, the article shows it as the reason —
@@ -481,8 +481,8 @@ private extension TranscriptionManager {
 		postTranscriptionDidChange(articleID: articleID)
 	}
 
-	func postTranscriptionDidChange(articleID: String) {
-		NotificationCenter.default.post(name: .transcriptionDidChange, object: self, userInfo: [UserInfoKey.articleID: articleID])
+	func postTranscriptionDidChange(articleID: String, didStart: Bool = false) {
+		NotificationCenter.default.post(name: .transcriptionDidChange, object: self, userInfo: [UserInfoKey.articleID: articleID, UserInfoKey.transcriptionDidStart: didStart])
 	}
 
 	func cachedTranscript(for articleID: String) -> Transcript? {

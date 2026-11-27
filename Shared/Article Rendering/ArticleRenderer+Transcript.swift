@@ -53,8 +53,9 @@ extension ArticleRenderer {
 	}
 
 	/// JavaScript that brings the transcript section up to date in a page showing `article`, without reloading the page.
-	static func updateTranscriptJavaScript(article: Article) -> String? {
-		let arguments = [article.articleID, transcriptContentHTML(article: article)]
+	/// With `revealsStatus`, it also scrolls the transcription status into view — it’s at the end of the article, often offscreen.
+	static func updateTranscriptJavaScript(article: Article, revealsStatus: Bool = false) -> String? {
+		let arguments: [Any] = [article.articleID, transcriptContentHTML(article: article), revealsStatus]
 		guard let data = try? JSONSerialization.data(withJSONObject: arguments), let json = String(data: data, encoding: .utf8) else {
 			return nil
 		}
