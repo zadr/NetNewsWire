@@ -698,6 +698,24 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 		}
 		UserDefaults.standard.set(true, forKey: refetchedFeedListKey)
 
+		// Article records from iCloud didn’t have attachments, so applying one erased the article’s —
+		// a podcast episode’s audio, for one. Download and process every feed in full once, to bring them back.
+		let reprocessedFeedsKey = "\(account.accountID)-reprocessedFeedsToRestoreAttachments"
+		if !UserDefaults.standard.bool(forKey: reprocessedFeedsKey) {
+			for feed in account.flattenedFeeds() {
+				feed.dropConditionalGetInfo()
+				feed.cacheControlInfo = nil
+				feed.lastCheckDate = nil
+			}
+			UserDefaults.standard.set(true, forKey: reprocessedFeedsKey)
+			// Now, rather than at the next scheduled refresh. Skipped if the app already started one.
+			if account.externalID != nil {
+				Task {
+					try? await self.refreshAll()
+				}
+			}
+		}
+
 		// Check to see if this is a new account and initialize anything we need
 		if account.externalID == nil {
 			Task {

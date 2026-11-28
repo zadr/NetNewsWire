@@ -39,6 +39,7 @@ DEFINE SCHEMA
         "___modifiedBy"  REFERENCE,
         "___recordID"    REFERENCE QUERYABLE,
         articleStatus    REFERENCE,
+        attachments      STRING,
         contentHTML      STRING,
         contentHTMLData  BYTES,
         contentText      STRING,

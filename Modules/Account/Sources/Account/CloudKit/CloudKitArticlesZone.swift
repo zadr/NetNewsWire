@@ -96,6 +96,8 @@ final class CloudKitArticlesZone: CloudKitZone {
 			static let datePublished = "datePublished"
 			static let dateModified = "dateModified"
 			static let parsedAuthors = "parsedAuthors"
+			/// JSON of the article’s `[Attachment]`. Records saved before attachments were synced don’t have it.
+			static let attachments = "attachments"
 		}
 	}
 
@@ -745,6 +747,7 @@ private extension CloudKitArticlesZone {
 		record[CloudKitArticle.Fields.imageURL] = article.rawImageLink
 		record[CloudKitArticle.Fields.datePublished] = article.datePublished
 		record[CloudKitArticle.Fields.dateModified] = article.dateModified
+		Self.setAttachments(article.attachments, on: record)
 
 		if let authors = article.authors, !authors.isEmpty {
 			var parsedAuthors = [String]()
@@ -782,5 +785,27 @@ private extension CloudKitArticlesZone {
 				}
 			}
 		}
+	}
+}
+
+// MARK: - Attachments
+
+extension CloudKitArticlesZone {
+
+	/// Sets the record’s attachments. Leaves the field out when there are none, so a device that lost
+	/// an article’s attachments can’t erase them on other devices — a missing field means “keep yours.”
+	nonisolated static func setAttachments(_ attachments: [Attachment]?, on record: CKRecord) {
+		guard let attachments, !attachments.isEmpty, let json = attachments.json() else {
+			return
+		}
+		record[CloudKitArticle.Fields.attachments] = json
+	}
+
+	/// The record’s attachments. Nil when it has none, or they can’t be read.
+	nonisolated static func attachments(of record: CKRecord) -> [Attachment]? {
+		guard let json = record[CloudKitArticle.Fields.attachments] as? String, let attachments = try? JSONDecoder().decode([Attachment].self, from: Data(json.utf8)), !attachments.isEmpty else {
+			return nil
+		}
+		return attachments
 	}
 }

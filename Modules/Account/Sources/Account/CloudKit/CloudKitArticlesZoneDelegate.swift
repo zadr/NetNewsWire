@@ -36,7 +36,7 @@ final class CloudKitArticlesZoneDelegate: CloudKitZoneDelegate {
 	private(set) var accumulatedChangedCount = 0
 	private(set) var accumulatedDeletedCount = 0
 
-	init(account: Account, database: SyncDatabase, articlesZone: CloudKitArticlesZone, syncErrorHandler: CloudKitSyncErrorHandler?) {
+	init(account: Account, database: SyncDatabase, articlesZone: CloudKitArticlesZone?, syncErrorHandler: CloudKitSyncErrorHandler?) {
 		self.account = account
 		self.syncDatabase = database
 		self.articlesZone = articlesZone
@@ -91,9 +91,11 @@ private extension CloudKitArticlesZoneDelegate {
 		let updateableUnstarredArticleIDs = receivedUnstarredArticleIDs.subtracting(pendingStarredStatusArticleIDs)
 		let updateableStarredArticleIDs = receivedStarredArticleIDs.subtracting(pendingStarredStatusArticleIDs)
 
+		let localAttachments = await localAttachmentsForRecordsWithoutAttachments(records)
+
 		// Parse items on background thread
 		let feedIDsAndItems = await Task.detached(priority: .userInitiated) {
-			let parsedItems = records.compactMap { makeParsedItem($0) }
+			let parsedItems = records.compactMap { makeParsedItem($0, localAttachments: localAttachments[$0.externalID]) }
 			return Dictionary(grouping: parsedItems, by: { item in item.feedURL }).mapValues { Set($0) }
 		}.value
 
@@ -114,12 +116,32 @@ private extension CloudKitArticlesZoneDelegate {
 		}
 	}
 
+	/// The attachments here of articles whose records don’t have any, by record name — so applying the records keeps them.
+	/// Records saved before attachments were synced don’t have them, and applying one would otherwise erase
+	/// the article’s attachments, such as a podcast episode’s audio.
+	func localAttachmentsForRecordsWithoutAttachments(_ records: [CKRecord]) async -> [String: [Attachment]] {
+		let articleRecords = records.filter { $0.recordType == CloudKitArticlesZone.CloudKitArticle.recordType && CloudKitArticlesZone.attachments(of: $0) == nil }
+		let recordNamesByArticleID = Dictionary(articleRecords.map { (stripPrefix($0.externalID), $0.externalID) }) { first, _ in first }
+		guard !recordNamesByArticleID.isEmpty, let account else {
+			return [:]
+		}
+
+		var attachmentsByRecordName = [String: [Attachment]]()
+		for article in await account.fetchArticlesAsync(.articleIDs(Set(recordNamesByArticleID.keys))) {
+			if let recordName = recordNamesByArticleID[article.articleID], let attachments = article.attachments, !attachments.isEmpty {
+				attachmentsByRecordName[recordName] = attachments
+			}
+		}
+		return attachmentsByRecordName
+	}
+
 	func stripPrefix(_ externalID: String) -> String {
 		return String(externalID[externalID.index(externalID.startIndex, offsetBy: 2)..<externalID.endIndex])
 	}
 }
 
-nonisolated func makeParsedItem(_ articleRecord: CKRecord) -> ParsedItem? {
+/// `localAttachments` are the article’s attachments here, used when the record has none.
+nonisolated func makeParsedItem(_ articleRecord: CKRecord, localAttachments: [Attachment]? = nil) -> ParsedItem? {
 	guard articleRecord.recordType == CloudKitArticlesZone.CloudKitArticle.recordType else {
 		return nil
 	}
@@ -173,7 +195,13 @@ nonisolated func makeParsedItem(_ articleRecord: CKRecord) -> ParsedItem? {
 								dateModified: articleRecord[CloudKitArticlesZone.CloudKitArticle.Fields.dateModified] as? Date,
 								authors: parsedAuthors,
 								tags: nil,
-								attachments: nil)
+								attachments: parsedAttachments(CloudKitArticlesZone.attachments(of: articleRecord) ?? localAttachments))
 
 	return parsedItem
+}
+
+nonisolated private func parsedAttachments(_ attachments: [Attachment]?) -> [ParsedAttachment]? {
+	attachments?.compactMap { attachment in
+		ParsedAttachment(url: attachment.url, mimeType: attachment.mimeType, title: attachment.title, sizeInBytes: attachment.sizeInBytes, durationInSeconds: attachment.durationInSeconds, width: attachment.width, height: attachment.height, medium: attachment.medium.flatMap { ParsedAttachment.Medium(rawValue: $0.rawValue) })
+	}
 }
