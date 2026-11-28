@@ -29,6 +29,7 @@ final class WebViewController: UIViewController {
 		static let imageWasShown = "imageWasShown"
 		static let showFeedInspector = "showFeedInspector"
 		static let mediaSourceURLs = "mediaSourceURLs"
+		static let transcribeEpisode = "transcribeEpisode"
 	}
 
 	private var topShowBarsView: UIView!
@@ -620,6 +621,10 @@ extension WebViewController: WKScriptMessageHandler {
 			}
 		case MessageName.mediaSourceURLs:
 			mediaSourceURLs = Set((message.body as? [String]) ?? [])
+		case MessageName.transcribeEpisode:
+			if let article, article.articleID == message.body as? String {
+				TranscriptionManager.shared.perform(.transcribe, on: article)
+			}
 		default:
 			return
 		}
@@ -724,12 +729,14 @@ private extension WebViewController {
 				webView.configuration.userContentController.removeScriptMessageHandler(forName: MessageName.imageWasShown)
 				webView.configuration.userContentController.removeScriptMessageHandler(forName: MessageName.showFeedInspector)
 				webView.configuration.userContentController.removeScriptMessageHandler(forName: MessageName.mediaSourceURLs)
+				webView.configuration.userContentController.removeScriptMessageHandler(forName: MessageName.transcribeEpisode)
 
 				// Add handlers
 				webView.configuration.userContentController.add(WrapperScriptMessageHandler(self), name: MessageName.imageWasClicked)
 				webView.configuration.userContentController.add(WrapperScriptMessageHandler(self), name: MessageName.imageWasShown)
 				webView.configuration.userContentController.add(WrapperScriptMessageHandler(self), name: MessageName.showFeedInspector)
 				webView.configuration.userContentController.add(WrapperScriptMessageHandler(self), name: MessageName.mediaSourceURLs)
+				webView.configuration.userContentController.add(WrapperScriptMessageHandler(self), name: MessageName.transcribeEpisode)
 
 				self.renderPage(webView)
 			}

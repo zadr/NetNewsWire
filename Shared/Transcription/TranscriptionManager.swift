@@ -82,6 +82,7 @@ extension Notification.Name {
 
 	/// Call at launch. Starts watching for removed articles, feeds, and accounts, and cleans up after the last run.
 	func start() {
+		Self.logger.info("TranscriptionManager: transcription supported on this device: \(self.isSupported, privacy: .public)")
 		scheduleCleanup()
 	}
 

@@ -191,6 +191,17 @@ function updateTranscript(articleID, html, revealsStatus) {
 	}
 }
 
+// Clicking Transcribe Episode in the transcript section asks the app to transcribe the article’s episode.
+document.addEventListener("click", event => {
+	const button = event.target.closest && event.target.closest(".nnw-transcribe-button");
+	const section = document.getElementById("nnw-transcript");
+	if (!button || !section || !window.webkit || !window.webkit.messageHandlers.transcribeEpisode) {
+		return;
+	}
+	button.disabled = true;
+	window.webkit.messageHandlers.transcribeEpisode.postMessage(section.dataset.articleId);
+});
+
 // Clicking a time in a transcript plays the episode from that time.
 document.addEventListener("click", event => {
 	const time = event.target.closest && event.target.closest(".nnw-transcript-time");

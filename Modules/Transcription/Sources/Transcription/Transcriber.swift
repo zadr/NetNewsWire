@@ -30,6 +30,14 @@ public struct Transcriber: Sendable {
 		return false
 	}
 
+	/// Why transcribing isn’t supported, for when `isSupported` is false.
+	public static var unsupportedError: TranscriptionError {
+		if #available(macOS 26, iOS 26, *) {
+			return .speechTranscriberUnavailable
+		}
+		return .unsupportedOperatingSystem
+	}
+
 	/// Downloads the audio, transcribes it in the first of `locales` that’s supported, then deletes the downloaded audio.
 	/// If transcription fails, the audio stays in the cache, so trying again doesn’t download it again.
 	/// See `TranscriptionLocale.candidates` for choosing `locales`.
@@ -85,12 +93,5 @@ private extension Transcriber {
 			logger.error("Transcriber: speaker diarization failed: \(String(describing: error), privacy: .public)")
 			return transcript
 		}
-	}
-
-	static var unsupportedError: TranscriptionError {
-		if #available(macOS 26, iOS 26, *) {
-			return .speechTranscriberUnavailable
-		}
-		return .unsupportedOperatingSystem
 	}
 }

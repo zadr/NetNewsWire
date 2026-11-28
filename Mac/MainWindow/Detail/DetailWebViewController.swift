@@ -102,6 +102,7 @@ final class DetailWebViewController: NSViewController {
 		static let mouseDidEnter = "mouseDidEnter"
 		static let mouseDidExit = "mouseDidExit"
 		static let windowDidScroll = "windowDidScroll"
+		static let transcribeEpisode = "transcribeEpisode"
 	}
 
 	override func loadView() {
@@ -225,6 +226,8 @@ extension DetailWebViewController: WKScriptMessageHandler {
 			delegate?.mouseDidEnter(self, link: link)
 		} else if message.name == MessageName.mouseDidExit {
 			delegate?.mouseDidExit(self)
+		} else if message.name == MessageName.transcribeEpisode, let article, article.articleID == message.body as? String {
+			TranscriptionManager.shared.perform(.transcribe, on: article)
 		}
 	}
 }
@@ -349,6 +352,7 @@ private extension DetailWebViewController {
 		configuration.userContentController.add(self, name: MessageName.windowDidScroll)
 		configuration.userContentController.add(self, name: MessageName.mouseDidEnter)
 		configuration.userContentController.add(self, name: MessageName.mouseDidExit)
+		configuration.userContentController.add(self, name: MessageName.transcribeEpisode)
 
 		let webView = DetailWebView(frame: view.bounds, configuration: configuration)
 		webView.uiDelegate = self

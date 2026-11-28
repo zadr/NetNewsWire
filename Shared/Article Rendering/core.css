@@ -142,6 +142,29 @@ img.twemoji, img.emoji {
 	opacity: 0.7;
 }
 
+.nnw-transcribe-button {
+	-webkit-appearance: none;
+	appearance: none;
+	font: inherit;
+	font-size: 0.9em;
+	color: inherit;
+	background: transparent;
+	border: 1px solid currentColor;
+	border-radius: 0.5em;
+	padding: 0.4em 0.9em;
+	opacity: 0.8;
+	cursor: pointer;
+}
+
+.nnw-transcribe-button:hover {
+	opacity: 1;
+}
+
+.nnw-transcribe-button:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
 /* Hide the external link at the bottom of Daring Fireball posts */
 
 .x-netnewswire-hide {

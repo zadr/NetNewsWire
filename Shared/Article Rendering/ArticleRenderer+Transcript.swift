@@ -14,15 +14,10 @@ extension ArticleRenderer {
 	/// Element ID of the transcript section. main.js’s `updateTranscript` replaces its contents as transcription progresses.
 	static let transcriptElementID = "nnw-transcript"
 
-	/// Empty for articles without audio. Otherwise a section with the transcript,
-	/// transcription progress or failure, or — before transcribing — nothing, ready to be filled in.
+	/// Empty for articles without audio. Otherwise a section with the transcript, transcription progress or failure,
+	/// and — when it can be transcribed — a Transcribe Episode button. When this device can’t transcribe, the section says so.
 	static func transcriptSectionHTML(article: Article) -> String {
-		let transcriptionManager = TranscriptionManager.shared
-		guard let audioAttachment = transcriptionManager.audioAttachment(for: article) else {
-			return ""
-		}
-		// With iCloud sync, a device that can’t transcribe can still show transcripts from other devices.
-		guard transcriptionManager.isSupported || TranscriptSyncManager.shared.isSyncEnabled || transcriptionManager.hasTranscript(article) else {
+		guard let audioAttachment = TranscriptionManager.shared.audioAttachment(for: article) else {
 			return ""
 		}
 		let articleID = article.articleID.escapingSpecialXMLCharacters
@@ -32,6 +27,7 @@ extension ArticleRenderer {
 
 	/// The contents of the transcript section: transcription progress or failure, if any,
 	/// then the transcript, if any — which stays while it’s being transcribed again.
+	/// Without a transcript, it’s why this device can’t transcribe, or a button that starts transcribing.
 	static func transcriptContentHTML(article: Article) -> String {
 		let transcriptionManager = TranscriptionManager.shared
 		var html = ""
@@ -48,6 +44,11 @@ extension ArticleRenderer {
 
 		if let transcript = transcriptionManager.transcript(for: article) {
 			html += transcriptHTML(transcript)
+		} else if !transcriptionManager.isSupported {
+			html += statusHTML(Transcriber.unsupportedError.localizedDescription)
+		}
+		if transcriptionManager.canPerform(.transcribe, on: article) {
+			html += transcribeButtonHTML
 		}
 		return html
 	}
@@ -129,5 +130,10 @@ private extension ArticleRenderer {
 
 	static func statusHTML(_ status: String) -> String {
 		"<p class=\"nnw-transcript-status\">\(status.escapingSpecialXMLCharacters)</p>"
+	}
+
+	/// main.js sends the `transcribeEpisode` message when it’s clicked.
+	static var transcribeButtonHTML: String {
+		"<p><button type=\"button\" class=\"nnw-transcribe-button\">\(TranscriptionManager.Command.transcribe.title.escapingSpecialXMLCharacters)</button></p>"
 	}
 }
