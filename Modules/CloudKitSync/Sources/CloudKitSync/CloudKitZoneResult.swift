@@ -60,6 +60,38 @@ public enum CloudKitZoneResult {
 			return .failure(error: CloudKitError(ckError))
 		}
 	}
+	public static func isBenignSaveIfNewPartialFailure(_ errors: [AnyHashable: CKError]) -> Bool {
+		!errors.isEmpty && errors.values.allSatisfy { $0.code == .serverRecordChanged }
+	}
+
+	public static func containsNetworkFailure(_ error: Error) -> Bool {
+		guard let ckError = error as? CKError else {
+			return false
+		}
+		if ckError.code == .networkFailure {
+			return true
+		}
+		if ckError.code == .partialFailure,
+		   let partialErrors = ckError.userInfo[CKPartialErrorsByItemIDKey] as? [AnyHashable: CKError] {
+			return partialErrors.values.contains { $0.code == .networkFailure }
+		}
+		return false
+	}
+
+	/// Combines the operation-level result of `CKFetchRecordZoneChangesOperation` with any per-zone
+	/// error reported by `recordZoneFetchResultBlock`. Per-zone errors (such as `.changeTokenExpired`)
+	/// can arrive while the operation-level block reports `.success(())` or `.partialFailure`.
+	public static func effectiveFetchChangesError(operationResult: Result<Void, Error>, zoneError: Error?) -> Error? {
+		switch operationResult {
+		case .success:
+			return zoneError
+		case .failure(let operationError):
+			if let ckError = operationError as? CKError, ckError.code == .partialFailure, let zoneError {
+				return zoneError
+			}
+			return operationError
+		}
+	}
 }
 
 private extension CloudKitZoneResult {
@@ -78,6 +110,19 @@ private extension CloudKitZoneResult {
 		// don’t report it as “some items failed, but the operation succeeded overall.”
 		if let accountError = errors.values.first(where: { $0.code == .accountTemporarilyUnavailable || $0.code == .notAuthenticated }) {
 			return .failure(error: CloudKitError(accountError))
+		}
+		if errors.values.contains(where: { $0.code == .limitExceeded }) {
+			return .limitExceeded
+		}
+		let retryableErrors = errors.values.filter {
+			$0.code == .serviceUnavailable || $0.code == .requestRateLimited || $0.code == .zoneBusy
+		}
+		if !retryableErrors.isEmpty {
+			let retryAfter = retryableErrors.compactMap { ($0.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue }.max()
+			if let retryAfter {
+				return .retry(afterSeconds: retryAfter)
+			}
+			return .failure(error: CloudKitError(retryableErrors[0]))
 		}
 		return nil
 	}

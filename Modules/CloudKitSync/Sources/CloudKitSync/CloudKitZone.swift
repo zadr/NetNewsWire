@@ -8,6 +8,7 @@
 
 import CloudKit
 import os
+import Synchronization
 import RSCore
 
 // Retry on CKError.networkFailure (which is transient).
@@ -38,6 +39,18 @@ public enum CloudKitZoneError: LocalizedError, Sendable {
 private struct CloudKitZoneCaptures<Success>: @unchecked Sendable {
 	weak var zone: (any CloudKitZone)?
 	let completion: (Result<Success, Error>) -> Void
+}
+
+private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+	var value: Value
+}
+
+private struct FetchChangesState {
+	var savedChangeToken: CKServerChangeToken?
+	var moreComing = false
+	var changedRecords = [CKRecord]()
+	var deletedRecordKeys = [CloudKitRecordKey]()
+	var zoneError: Error?
 }
 
 public protocol CloudKitZoneDelegate: AnyObject {
@@ -176,8 +189,12 @@ public extension CloudKitZone {
 	/// Issue a CKQuery and return the resulting CKRecords.
 	func query(_ ckQuery: CKQuery, desiredKeys: [String]? = nil, pageHandler: CloudKitQueryPageHandler? = nil, completion: @escaping (Result<[CKRecord], Error>) -> Void) {
 		Self.logger.debug("CloudKitZone: query ckQuery \(self.zoneID.zoneName, privacy: .public)")
-		var records = [CKRecord]()
-		var pageStartIndex = 0
+		guard let database else {
+			completion(.failure(CloudKitZoneError.unknown))
+			return
+		}
+
+		let pageRecordsBox = Mutex(UncheckedSendableBox(value: [CKRecord]()))
 
 		let op = CKQueryOperation(query: ckQuery)
 		op.qualityOfService = Self.qualityOfService
@@ -187,23 +204,21 @@ public extension CloudKitZone {
 		}
 
 		op.recordMatchedBlock = { _, result in
-			Task { @MainActor in
-				if let record = try? result.get() {
-					records.append(record)
-				}
+			if let record = try? result.get() {
+				pageRecordsBox.withLock { $0.value.append(record) }
 			}
 		}
 
 		op.queryResultBlock = { [weak self] result in
+			let snapshot = pageRecordsBox.withLock { $0 }
 			Task { @MainActor [weak self] in
 				guard let self else {
 					completion(.failure(CloudKitZoneError.unknown))
 					return
 				}
 
-				let pageRecords = Array(records[pageStartIndex...])
-				pageStartIndex = records.count
-				await pageHandler?(pageRecords)
+				let records = snapshot.value
+				await pageHandler?(records)
 
 				switch result {
 				case .success(let cursor):
@@ -242,14 +257,18 @@ public extension CloudKitZone {
 			}
 		}
 
-		database?.add(op)
+		database.add(op)
 	}
 
 	/// Query CKRecords using a CKQuery Cursor
 	func query(cursor: CKQueryOperation.Cursor, desiredKeys: [String]? = nil, carriedRecords: [CKRecord], pageHandler: CloudKitQueryPageHandler? = nil, completion: @escaping (Result<[CKRecord], Error>) -> Void) {
 		Self.logger.debug("CloudKitZone: query cursor \(self.zoneID.zoneName, privacy: .public)")
-		var records = carriedRecords
-		let pageStartIndex = records.count
+		guard let database else {
+			completion(.failure(CloudKitZoneError.unknown))
+			return
+		}
+
+		let pageRecordsBox = Mutex(UncheckedSendableBox(value: [CKRecord]()))
 
 		let op = CKQueryOperation(cursor: cursor)
 		op.qualityOfService = Self.qualityOfService
@@ -259,21 +278,21 @@ public extension CloudKitZone {
 		}
 
 		op.recordMatchedBlock = { _, result in
-			Task { @MainActor in
-				if let record = try? result.get() {
-					records.append(record)
-				}
+			if let record = try? result.get() {
+				pageRecordsBox.withLock { $0.value.append(record) }
 			}
 		}
 
 		op.queryResultBlock = { [weak self] result in
+			let snapshot = pageRecordsBox.withLock { $0 }
 			Task { @MainActor [weak self] in
 				guard let self else {
 					completion(.failure(CloudKitZoneError.unknown))
 					return
 				}
 
-				let pageRecords = Array(records[pageStartIndex...])
+				let pageRecords = snapshot.value
+				let records = carriedRecords + pageRecords
 				await pageHandler?(pageRecords)
 
 				switch result {
@@ -309,7 +328,7 @@ public extension CloudKitZone {
 			}
 		}
 
-		database?.add(op)
+		database.add(op)
 	}
 
 	/// Fetch a CKRecord by using its externalID
@@ -375,7 +394,20 @@ public extension CloudKitZone {
 
 	/// Saves or modifies the records as long as they are unchanged relative to the local version
 	func saveIfNew(_ records: [CKRecord], completion: @escaping (Result<Void, Error>) -> Void) {
+		saveIfNew(records, retriesRemaining: networkFailureRetryCount, completion: completion)
+	}
+
+	private func saveIfNew(_ records: [CKRecord], retriesRemaining: Int, completion: @escaping (Result<Void, Error>) -> Void) {
 		Self.logger.debug("CloudKitZone: saveIfNew \(self.zoneID.zoneName, privacy: .public)")
+		guard !records.isEmpty else {
+			completion(.success(()))
+			return
+		}
+		guard let database else {
+			completion(.failure(CloudKitZoneError.unknown))
+			return
+		}
+
 		let op = CKModifyRecordsOperation(recordsToSave: records, recordIDsToDelete: [CKRecord.ID]())
 		op.savePolicy = .ifServerRecordUnchanged
 		op.isAtomic = false
@@ -393,14 +425,25 @@ public extension CloudKitZone {
 					completion(.success(()))
 				case .failure(let error):
 					switch CloudKitZoneResult.resolve(error) {
-					case .success, .partialFailure:
+					case .success, .serverRecordChanged:
 						completion(.success(()))
+
+					case .partialFailure(let errors):
+						if CloudKitZoneResult.isBenignSaveIfNewPartialFailure(errors) {
+							completion(.success(()))
+						} else if CloudKitZoneResult.containsNetworkFailure(error), retriesRemaining > 0 {
+							Self.logger.debug("CloudKitZone: \(self.zoneID.zoneName, privacy: .public) saveIfNew partial network failure — retrying, \(retriesRemaining) attempts left")
+							await delaySeconds(networkFailureRetryDelay)
+							self.saveIfNew(records, retriesRemaining: retriesRemaining - 1, completion: completion)
+						} else {
+							completion(.failure(CloudKitError(error)))
+						}
 
 					case .zoneNotFound:
 						self.createZoneRecord { result in
 							switch result {
 							case .success:
-								self.saveIfNew(records, completion: completion)
+								self.saveIfNew(records, retriesRemaining: retriesRemaining, completion: completion)
 							case .failure(let error):
 								completion(.failure(error))
 							}
@@ -411,7 +454,7 @@ public extension CloudKitZone {
 
 					case .retry(let timeToWait):
 						await delaySeconds(timeToWait)
-						self.saveIfNew(records, completion: completion)
+						self.saveIfNew(records, retriesRemaining: retriesRemaining, completion: completion)
 
 					case .limitExceeded:
 
@@ -441,13 +484,19 @@ public extension CloudKitZone {
 						saveChunksIfNew()
 
 					default:
-						completion(.failure(CloudKitError(error)))
+						if CloudKitZoneResult.containsNetworkFailure(error), retriesRemaining > 0 {
+							Self.logger.debug("CloudKitZone: \(self.zoneID.zoneName, privacy: .public) saveIfNew network failure — retrying, \(retriesRemaining) attempts left")
+							await delaySeconds(networkFailureRetryDelay)
+							self.saveIfNew(records, retriesRemaining: retriesRemaining - 1, completion: completion)
+						} else {
+							completion(.failure(CloudKitError(error)))
+						}
 					}
 				}
 			}
 		}
 
-		database?.add(op)
+		database.add(op)
 	}
 
 	/// Save the CKSubscription
@@ -488,26 +537,30 @@ public extension CloudKitZone {
 	/// Delete CKRecords using a CKQuery
 	func delete(ckQuery: CKQuery, pageHandler: CloudKitQueryPageHandler? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
 		Self.logger.debug("CloudKitZone: delete ckQuery \(self.zoneID.zoneName, privacy: .public)")
+		guard let database else {
+			completion(.failure(CloudKitZoneError.unknown))
+			return
+		}
 
-		var records = [CKRecord]()
+		let pageRecordsBox = Mutex(UncheckedSendableBox(value: [CKRecord]()))
 
 		let op = CKQueryOperation(query: ckQuery)
 		op.qualityOfService = Self.qualityOfService
 		op.recordMatchedBlock = { _, result in
-			Task { @MainActor in
-				if let record = try? result.get() {
-					records.append(record)
-				}
+			if let record = try? result.get() {
+				pageRecordsBox.withLock { $0.value.append(record) }
 			}
 		}
 
 		op.queryResultBlock = { [weak self] result in
+			let snapshot = pageRecordsBox.withLock { $0 }
 			Task { @MainActor [weak self] in
 				guard let self else {
 					completion(.failure(CloudKitZoneError.unknown))
 					return
 				}
 
+				let records = snapshot.value
 				switch result {
 				case .success(let cursor):
 					await pageHandler?(records)
@@ -532,7 +585,7 @@ public extension CloudKitZone {
 			}
 		}
 
-		database?.add(op)
+		database.add(op)
 	}
 
 	/// A query for a record type the container doesn’t have yet fails with unknownItem
@@ -545,30 +598,34 @@ public extension CloudKitZone {
 	/// Delete CKRecords using a CKQuery
 	func delete(cursor: CKQueryOperation.Cursor, carriedRecords: [CKRecord], pageHandler: CloudKitQueryPageHandler? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
 		Self.logger.debug("CloudKitZone: delete cursor \(self.zoneID.zoneName, privacy: .public)")
+		guard let database else {
+			completion(.failure(CloudKitZoneError.unknown))
+			return
+		}
 
-		var records = [CKRecord]()
+		let pageRecordsBox = Mutex(UncheckedSendableBox(value: [CKRecord]()))
 
 		let op = CKQueryOperation(cursor: cursor)
 		op.qualityOfService = Self.qualityOfService
 		op.recordMatchedBlock = { _, result in
-			Task { @MainActor in
-				if let record = try? result.get() {
-					records.append(record)
-				}
+			if let record = try? result.get() {
+				pageRecordsBox.withLock { $0.value.append(record) }
 			}
 		}
 
 		op.queryResultBlock = { [weak self] result in
+			let snapshot = pageRecordsBox.withLock { $0 }
 			Task { @MainActor [weak self] in
 				guard let self else {
 					completion(.failure(CloudKitZoneError.unknown))
 					return
 				}
 
+				let pageRecords = snapshot.value
 				switch result {
 				case .success(let cursor):
-					await pageHandler?(records)
-					records.append(contentsOf: carriedRecords)
+					await pageHandler?(pageRecords)
+					let records = carriedRecords + pageRecords
 
 					if let cursor {
 						self.delete(cursor: cursor, carriedRecords: records, pageHandler: pageHandler, completion: completion)
@@ -582,7 +639,7 @@ public extension CloudKitZone {
 			}
 		}
 
-		database?.add(op)
+		database.add(op)
 	}
 
 	/// Delete a CKRecord using its recordID
@@ -645,6 +702,10 @@ public extension CloudKitZone {
 		Self.logger.debug("CloudKitZone: modify recordsToSave recordIDsToDelete \(self.zoneID.zoneName, privacy: .public)")
 		guard !(recordsToSave.isEmpty && recordIDsToDelete.isEmpty) else {
 			completion(.success(()))
+			return
+		}
+		guard let database else {
+			completion(.failure(CloudKitZoneError.unknown))
 			return
 		}
 
@@ -735,7 +796,7 @@ public extension CloudKitZone {
 						}
 
 					default:
-						if let ckError = error as? CKError, ckError.code == .networkFailure, retriesRemaining > 0 {
+						if CloudKitZoneResult.containsNetworkFailure(error), retriesRemaining > 0 {
 							Self.logger.debug("CloudKitZone: \(self.zoneID.zoneName, privacy: .public) modify network failure — retrying, \(retriesRemaining) attempts left")
 							await delaySeconds(networkFailureRetryDelay)
 							self.modify(recordsToSave: recordsToSave, recordIDsToDelete: recordIDsToDelete, retriesRemaining: retriesRemaining - 1, completion: completion)
@@ -747,20 +808,25 @@ public extension CloudKitZone {
 			}
 		}
 
-		database?.add(op)
+		database.add(op)
 	}
 
 	/// Fetch changes in the CKZone since the last time we checked, one page at a time.
 	/// After each page, records are processed and the change token is saved
 	/// so that sync can resume from where it left off if the app is suspended.
-    func fetchChangesInZone(completion: @escaping (Result<Void, Error>) -> Void) {
+	func fetchChangesInZone(completion: @escaping (Result<Void, Error>) -> Void) {
+		fetchChangesInZone(retriesRemaining: networkFailureRetryCount, completion: completion)
+	}
 
-		Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public)")
-		var savedChangeToken = changeToken
-		var moreComing = false
+	private func fetchChangesInZone(retriesRemaining: Int, completion: @escaping (Result<Void, Error>) -> Void) {
+		let zoneName = self.zoneID.zoneName
+		Self.logger.debug("CloudKitZone: fetchChangesInZone \(zoneName, privacy: .public)")
+		guard let database else {
+			completion(.failure(CloudKitZoneError.unknown))
+			return
+		}
 
-		var changedRecords = [CKRecord]()
-		var deletedRecordKeys = [CloudKitRecordKey]()
+		let state = Mutex(UncheckedSendableBox(value: FetchChangesState(savedChangeToken: changeToken)))
 
 		let zoneConfig = CKFetchRecordZoneChangesOperation.ZoneConfiguration()
 		zoneConfig.previousServerChangeToken = changeToken
@@ -768,36 +834,39 @@ public extension CloudKitZone {
 		op.fetchAllChanges = false
 		op.qualityOfService = Self.qualityOfService
 
-        op.recordWasChangedBlock = { _, result in
-			Task { @MainActor in
-				Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) recordWasChangedBlock")
-				if let record = try? result.get() {
-					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) record created \(record.creationDate ?? Date.distantPast) updated \(record.modificationDate ?? Date.distantPast)")
-					changedRecords.append(record)
-				}
+		op.recordWasChangedBlock = { _, result in
+			switch result {
+			case .success(let record):
+				Self.logger.debug("CloudKitZone: fetchChangesInZone \(zoneName, privacy: .public) record created \(record.creationDate ?? Date.distantPast) updated \(record.modificationDate ?? Date.distantPast)")
+				state.withLock { $0.value.changedRecords.append(record) }
+			case .failure(let error):
+				Self.logger.error("CloudKitZone: fetchChangesInZone \(zoneName, privacy: .public) recordWasChangedBlock error: \(error.localizedDescription)")
 			}
-        }
+		}
 
-        op.recordWithIDWasDeletedBlock = { recordID, recordType in
-			Task { @MainActor in
-				Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) recordWithIDWasDeletedBlock \(recordID)")
-				let recordKey = CloudKitRecordKey(recordType: recordType, recordID: recordID)
-				deletedRecordKeys.append(recordKey)
-			}
-        }
+		op.recordWithIDWasDeletedBlock = { recordID, recordType in
+			Self.logger.debug("CloudKitZone: fetchChangesInZone \(zoneName, privacy: .public) recordWithIDWasDeletedBlock \(recordID)")
+			let recordKey = CloudKitRecordKey(recordType: recordType, recordID: recordID)
+			state.withLock { $0.value.deletedRecordKeys.append(recordKey) }
+		}
 
 		op.recordZoneFetchResultBlock = { _, result in
-			Task { @MainActor in
-				Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) recordZoneFetchResultBlock")
-				if case .success(let (serverChangeToken, _, serverMoreComing)) = result {
-					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) serverChangeToken \(serverChangeToken) moreComing \(serverMoreComing)")
-					savedChangeToken = serverChangeToken
-					moreComing = serverMoreComing
+			Self.logger.debug("CloudKitZone: fetchChangesInZone \(zoneName, privacy: .public) recordZoneFetchResultBlock")
+			state.withLock { box in
+				switch result {
+				case .success(let (serverChangeToken, _, serverMoreComing)):
+					Self.logger.debug("CloudKitZone: fetchChangesInZone \(zoneName, privacy: .public) serverChangeToken \(serverChangeToken) moreComing \(serverMoreComing)")
+					box.value.savedChangeToken = serverChangeToken
+					box.value.moreComing = serverMoreComing
+				case .failure(let error):
+					Self.logger.error("CloudKitZone: fetchChangesInZone \(zoneName, privacy: .public) recordZoneFetchResultBlock error: \(error.localizedDescription)")
+					box.value.zoneError = error
 				}
 			}
 		}
 
-        op.fetchRecordZoneChangesResultBlock = { [weak self] result in
+		op.fetchRecordZoneChangesResultBlock = { [weak self] result in
+			let snapshot = state.withLock { $0 }
 			Task { @MainActor [weak self] in
 				let zoneIDName = self?.zoneID.zoneName ?? "[self deallocated]"
 				Self.logger.debug("CloudKitZone: fetchChangesInZone \(zoneIDName, privacy: .public) fetchRecordZoneChangesResultBlock")
@@ -806,14 +875,16 @@ public extension CloudKitZone {
 					return
 				}
 
-				switch result {
-				case .success:
-					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) success changedRecords count \(changedRecords.count) deletedRecordKeys count \(deletedRecordKeys.count) changeToken \(savedChangeToken)")
+				let fetchState = snapshot.value
+				let effectiveError = CloudKitZoneResult.effectiveFetchChangesError(operationResult: result, zoneError: fetchState.zoneError)
+
+				@MainActor func applyPageAndContinue() async {
+					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) success changedRecords count \(fetchState.changedRecords.count) deletedRecordKeys count \(fetchState.deletedRecordKeys.count) changeToken \(String(describing: fetchState.savedChangeToken))")
 					do {
-						try await self.delegate?.cloudKitDidModify(changed: changedRecords, deleted: deletedRecordKeys)
-						self.changeToken = savedChangeToken
-						self.fetchChangesPageHandler?(self.zoneID.zoneName, changedRecords.count, deletedRecordKeys.count, moreComing)
-						if moreComing {
+						try await self.delegate?.cloudKitDidModify(changed: fetchState.changedRecords, deleted: fetchState.deletedRecordKeys)
+						self.changeToken = fetchState.savedChangeToken
+						self.fetchChangesPageHandler?(self.zoneID.zoneName, fetchState.changedRecords.count, fetchState.deletedRecordKeys.count, fetchState.moreComing)
+						if fetchState.moreComing {
 							Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) more records to fetch, continuing")
 							self.fetchChangesInZone(completion: completion)
 						} else {
@@ -822,46 +893,44 @@ public extension CloudKitZone {
 					} catch {
 						completion(.failure(error))
 					}
-				case .failure(let error):
-					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure \(error.localizedDescription)")
-					switch CloudKitZoneResult.resolve(error) {
-					case .success:
-						Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) success changedRecords count \(changedRecords.count) deletedRecordKeys count \(deletedRecordKeys.count) changeToken \(savedChangeToken)")
-						do {
-							try await self.delegate?.cloudKitDidModify(changed: changedRecords, deleted: deletedRecordKeys)
-							self.changeToken = savedChangeToken
-							self.fetchChangesPageHandler?(self.zoneID.zoneName, changedRecords.count, deletedRecordKeys.count, moreComing)
-							if moreComing {
-								Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) more records to fetch, continuing")
-								self.fetchChangesInZone(completion: completion)
-							} else {
-								completion(.success(()))
-							}
-						} catch {
+				}
+
+				guard let error = effectiveError else {
+					await applyPageAndContinue()
+					return
+				}
+
+				Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure \(error.localizedDescription)")
+				switch CloudKitZoneResult.resolve(error) {
+				case .success:
+					await applyPageAndContinue()
+				case .zoneNotFound:
+					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure .zoneNotFound")
+					self.createZoneRecord { result in
+						switch result {
+						case .success:
+							self.fetchChangesInZone(retriesRemaining: retriesRemaining, completion: completion)
+						case .failure(let error):
 							completion(.failure(error))
 						}
-					case .zoneNotFound:
-						Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure .zoneNotFound")
-						self.createZoneRecord { result in
-							switch result {
-							case .success:
-								self.fetchChangesInZone(completion: completion)
-							case .failure(let error):
-								completion(.failure(error))
-							}
-						}
-					case .userDeletedZone:
-						Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure .userDeletedZone")
-						completion(.failure(CloudKitZoneError.userDeletedZone))
-					case .retry(let timeToWait):
-						Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) zone fetch changes retry in \(timeToWait) seconds")
-						await delaySeconds(timeToWait)
-						self.fetchChangesInZone(completion: completion)
-					case .changeTokenExpired:
-						Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure .changeTokenExpired")
-						self.changeToken = nil
-						self.fetchChangesInZone(completion: completion)
-					default:
+					}
+				case .userDeletedZone:
+					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure .userDeletedZone")
+					completion(.failure(CloudKitZoneError.userDeletedZone))
+				case .retry(let timeToWait):
+					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) zone fetch changes retry in \(timeToWait) seconds")
+					await delaySeconds(timeToWait)
+					self.fetchChangesInZone(retriesRemaining: retriesRemaining, completion: completion)
+				case .changeTokenExpired:
+					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure .changeTokenExpired")
+					self.changeToken = nil
+					self.fetchChangesInZone(retriesRemaining: retriesRemaining, completion: completion)
+				default:
+					if CloudKitZoneResult.containsNetworkFailure(error), retriesRemaining > 0 {
+						Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) network failure — retrying, \(retriesRemaining) attempts left")
+						await delaySeconds(networkFailureRetryDelay)
+						self.fetchChangesInZone(retriesRemaining: retriesRemaining - 1, completion: completion)
+					} else {
 						Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure default")
 						completion(.failure(CloudKitError(error)))
 					}
@@ -869,8 +938,8 @@ public extension CloudKitZone {
 			}
 		}
 
-		database?.add(op)
-    }
+		database.add(op)
+	}
 
 	// MARK: - Async Wrappers
 
