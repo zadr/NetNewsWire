@@ -51,9 +51,6 @@
         }
       }
     },
-    "A username and password are required." : {
-      "comment" : "Credentials Error"
-    },
     "A web browser will open the Feedly login for you to authorize access." : {
       "comment" : "Alert informative text when adding a Feedly account and waiting for authorization from the user.",
       "localizations" : {
@@ -192,7 +189,7 @@
       "comment" : "Credentials Error"
     },
     "API Token" : {
-      "comment" : "Miniflux authentication mode and token field"
+      "comment" : "API Token"
     },
     "API URL: https://fresh.rss.net/api/greader.php" : {
       "comment" : "FreshRSS API Helper"
@@ -267,17 +264,20 @@
         }
       }
     },
+    "Authentication" : {
+      "comment" : "Authentication"
+    },
     "Author‘s website:" : {
       "comment" : "Author's Website"
     },
     "Author’s website:\n%@" : {
       "comment" : "Authors website"
     },
-    "Authentication" : {
-      "comment" : "Miniflux authentication mode picker"
-    },
     "Automatic" : {
       "comment" : "Automatic"
+    },
+    "Back to Articles" : {
+      "comment" : "Keyboard command: moves keyboard focus from the Next button back to the articles"
     },
     "Behavior" : {
       "comment" : "Behavior"
@@ -292,7 +292,7 @@
       "comment" : "Feed finder"
     },
     "Can’t Add iCloud Account" : {
-      "comment" : "CloudKit account setup failure description — iCloud Drive not enabled."
+      "comment" : "CloudKit account setup failure description — iCloud not available."
     },
     "Can’t add this feed because of a download error: “%@”" : {
       "comment" : "Feed finder"
@@ -541,7 +541,7 @@
       "comment" : "No FreshRSS"
     },
     "Don’t have a Miniflux instance?" : {
-      "comment" : "No Miniflux"
+      "comment" : "Don’t have a Miniflux instance?"
     },
     "Don’t have a The Old Reader account?" : {
       "comment" : "No OldReader"
@@ -687,7 +687,7 @@
       "comment" : "Find in Article"
     },
     "Find out more" : {
-      "comment" : "No FreshRSS Button\nNo Miniflux Button"
+      "comment" : "Find out more"
     },
     "Find Out More" : {
       "comment" : "Find Out More"
@@ -744,6 +744,9 @@
     },
     "Go to Feed" : {
       "comment" : "Go to Feed"
+    },
+    "Go to Next Feed or Folder" : {
+      "comment" : "Keyboard command: activates the Next button after the last article"
     },
     "Go To Settings" : {
       "comment" : "Go To Settings"
@@ -845,9 +848,6 @@
     "Invalid API URL." : {
       "comment" : "Invalid API URL"
     },
-    "Invalid credentials." : {
-      "comment" : "Credentials Error"
-    },
     "Invalid email/password combination." : {
       "comment" : "Credentials Error"
     },
@@ -914,6 +914,9 @@
     },
     "Manually" : {
       "comment" : "Manually"
+    },
+    "Manually only" : {
+      "comment" : "Mark as Read setting: articles are marked read only by the user"
     },
     "Mark Above as Read" : {
       "comment" : "Command"
@@ -1054,6 +1057,9 @@
     "Next Unread Article" : {
       "comment" : "Next Unread Article"
     },
+    "Next: %@" : {
+      "comment" : "Button after the last article: goes to the next feed or folder with unread articles"
+    },
     "No Activity Logged" : {
       "comment" : "Activity log empty state"
     },
@@ -1132,7 +1138,7 @@
     "Open Settings" : {
       "comment" : "Open Settings button"
     },
-    "Open Settings to configure iCloud and enable iCloud Drive." : {
+    "Open Settings to sign in to iCloud and turn on iCloud for NetNewsWire." : {
       "comment" : "CloudKit account setup recovery suggestion"
     },
     "Open System Preferences" : {
@@ -1141,7 +1147,7 @@
     "Open System Settings" : {
       "comment" : "Open System Settings button"
     },
-    "Open System Settings to configure iCloud and enable iCloud Drive." : {
+    "Open System Settings to sign in to iCloud and turn on iCloud for NetNewsWire." : {
       "comment" : "CloudKit account setup recovery suggestion"
     },
     "Open Theme Folder" : {
@@ -1157,7 +1163,7 @@
       "comment" : "Overwrite"
     },
     "Password" : {
-      "comment" : "Password field placeholder"
+      "comment" : "Password"
     },
     "Pending" : {
       "comment" : "Pending"
@@ -1394,13 +1400,13 @@
     "Sidebar" : {
       "comment" : "Sidebar"
     },
-    "Sign in to your BazQux account and sync your feeds across your devices. Your username and password will be encrypted and stored in Keychain.\n\nDon’t have a BazQux account?" : {
+    "Sign in to your BazQux account and sync your feeds across your devices. Your username and password will be stored securely in your keychain.\n\nDon’t have a BazQux account?" : {
       "comment" : "BazQux"
     },
     "Sign in to your BazQux account." : {
       "comment" : "BazQux"
     },
-    "Sign in to your Feedbin account and sync your feeds across your devices. Your username and password will be encrypted and stored in Keychain.\n\nDon’t have a Feedbin account?" : {
+    "Sign in to your Feedbin account and sync your feeds across your devices. Your username and password will be stored securely in your keychain.\n\nDon’t have a Feedbin account?" : {
       "comment" : "Feedbin"
     },
     "Sign in to your Feedbin account." : {
@@ -1409,28 +1415,28 @@
     "Sign in to your FreshRSS account." : {
       "comment" : "FreshRSS"
     },
-    "Sign in to your FreshRSS instance and sync your feeds across your devices. Your username and password will be encrypted and stored in Keychain.\n\nDon’t have a FreshRSS instance?" : {
+    "Sign in to your FreshRSS instance and sync your feeds across your devices. Your username and password will be stored securely in your keychain.\n\nDon’t have a FreshRSS instance?" : {
       "comment" : "FreshRSS"
     },
-    "Sign in to your Inoreader account and sync your feeds across your devices. Your username and password will be encrypted and stored in Keychain.\n\nDon’t have an Inoreader account?" : {
+    "Sign in to your Inoreader account and sync your feeds across your devices. Your username and password will be stored securely in your keychain.\n\nDon’t have an Inoreader account?" : {
       "comment" : "Inoreader"
     },
     "Sign in to your Inoreader account." : {
       "comment" : "Inoreader"
     },
     "Sign in to your Miniflux account." : {
+      "comment" : "Sign in to your Miniflux account."
+    },
+    "Sign in to your Miniflux instance and sync your feeds across your devices. Your credentials will be stored securely in your keychain.\n\nDon’t have a Miniflux instance?" : {
       "comment" : "Miniflux"
     },
-    "Sign in to your Miniflux instance and sync your feeds across your devices. Your credentials will be encrypted and stored in Keychain.\n\nDon’t have a Miniflux instance?" : {
-      "comment" : "Miniflux"
-    },
-    "Sign in to your NewsBlur account and sync your feeds across your devices. Your username and password will be encrypted and stored in Keychain.\n\nDon’t have a NewsBlur account?" : {
+    "Sign in to your NewsBlur account and sync your feeds across your devices. Your username and password will be stored securely in your keychain.\n\nDon’t have a NewsBlur account?" : {
       "comment" : "NewsBlur"
     },
     "Sign in to your NewsBlur account." : {
       "comment" : "SignIn"
     },
-    "Sign in to your The Old Reader account and sync your feeds across your devices. Your username and password will be encrypted and stored in Keychain.\n\nDon’t have a The Old Reader account?" : {
+    "Sign in to your The Old Reader account and sync your feeds across your devices. Your username and password will be stored securely in your keychain.\n\nDon’t have a The Old Reader account?" : {
       "comment" : "TOR"
     },
     "Sign in to your The Old Reader account." : {
@@ -1486,30 +1492,6 @@
     },
     "Swipe Between Articles" : {
       "comment" : "Swipe Between Articles"
-    },
-    "Sync content of unread articles" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sincronizar el contenido de los artículos no leídos"
-          }
-        }
-      }
-    },
-    "Sync Content of Unread Articles" : {
-      "comment" : "Sync Content of Unread Articles"
-    },
-    "Syncing article content increases iCloud storage use, sync time, and battery use.\n\nArticle status and the content of starred articles are always synced." : {
-      "comment" : "Sync content of unread articles footer",
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sincronizar el contenido de los artículos aumenta el uso del almacenamiento de iCloud, el tiempo de sincronización y el consumo de batería.\n\nEl estado de los artículos y el contenido de los artículos destacados siempre se sincronizan."
-          }
-        }
-      }
     },
     "System" : {
       "comment" : "System"
@@ -1608,9 +1590,6 @@
     },
     "This will delete any not-starred content records.\n\nThis may take several minutes." : {
       "comment" : "Clean up confirmation when plan is stale"
-    },
-    "This will delete any read content records.\n\nThis may take several minutes." : {
-      "comment" : "Clean up confirmation when sync unread is on and plan is stale"
     },
     "This will delete:" : {
       "comment" : "Clean up confirmation prefix"
@@ -1810,11 +1789,11 @@
     "Use iCloud" : {
       "comment" : "Use iCloud button"
     },
+    "Username" : {
+      "comment" : "Username"
+    },
     "Username and password are required." : {
       "comment" : "Credentials Error"
-    },
-    "Username and Password" : {
-      "comment" : "Miniflux authentication mode"
     },
     "Username or Email" : {
       "comment" : "Username field placeholder"
@@ -1869,6 +1848,12 @@
     },
     "Web accounts sync your feeds across all your devices." : {
       "comment" : "Web Account"
+    },
+    "When selected" : {
+      "comment" : "Mark as Read setting: articles are marked read when selected"
+    },
+    "When selected or scrolled past" : {
+      "comment" : "Mark as Read setting: articles are marked read when selected or when scrolled off the top of the timeline"
     },
     "You can enable NetNewsWire notifications in System Preferences." : {
       "comment" : "Notifications are not enabled."

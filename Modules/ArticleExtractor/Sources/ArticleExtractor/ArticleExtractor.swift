@@ -1,13 +1,13 @@
 //
 //  ArticleExtractor.swift
-//  NetNewsWire
+//  ArticleExtractor
 //
 //  Created by Maurice Parker on 9/18/19.
 //  Copyright © 2019 Ranchero Software. All rights reserved.
 //
 
 import Foundation
-import Account
+import RSCore
 import Secrets
 
 public enum ArticleExtractorState: Sendable {
@@ -18,17 +18,17 @@ public enum ArticleExtractorState: Sendable {
 	case cancelled
 }
 
-@MainActor protocol ArticleExtractorDelegate {
+@MainActor public protocol ArticleExtractorDelegate {
 	func articleExtractionDidFail(with: Error)
 	func articleExtractionDidComplete(extractedArticle: ExtractedArticle)
 }
 
-@MainActor final class ArticleExtractor {
-	let articleLink: String
-	let delegate: ArticleExtractorDelegate
-	var article: ExtractedArticle?
+@MainActor public final class ArticleExtractor {
+	public let articleLink: String
+	public private(set) var article: ExtractedArticle?
+	public private(set) var state = ArticleExtractorState.ready
 
-	var state = ArticleExtractorState.ready
+	private let delegate: ArticleExtractorDelegate
     private let url: URL
 	private var dataTask: URLSessionDataTask?
 
@@ -41,7 +41,7 @@ public enum ArticleExtractorState: Sendable {
 		let articleLinkToUse = ArticleExtractor.specialCaseExtractionLink(for: articleLink) ?? articleLink
 		let signature = articleLinkToUse.hmacUsingSHA1(key: SecretKey.mercuryClientSecret)
 
-		if let base64URL = articleLinkToUse.data(using: .utf8)?.base64EncodedString() {
+		if let base64URL = ArticleExtractor.base64URLEncodedString(articleLinkToUse) {
 			let fullURL = "\(clientURL)/\(username)/\(signature)?base64_url=\(base64URL)"
 			if let url = URL(string: fullURL) {
 				self.url = url
@@ -111,6 +111,14 @@ public enum ArticleExtractorState: Sendable {
 	public func cancel() {
 		state = .cancelled
 		dataTask?.cancel()
+	}
+
+	/// Base64URL encoding, as required by Feedbin’s `base64_url` parameter.
+	// TODO: When the deployment target reaches macOS/iOS 26.4, use `base64EncodedString(options: .base64URLAlphabet)`.
+	static func base64URLEncodedString(_ string: String) -> String? {
+		string.data(using: .utf8)?.base64EncodedString()
+			.replacingOccurrences(of: "+", with: "-")
+			.replacingOccurrences(of: "/", with: "_")
 	}
 }
 

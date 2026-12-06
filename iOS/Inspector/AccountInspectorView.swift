@@ -20,7 +20,6 @@ struct AccountInspectorView: View {
 	@Environment(\.dismiss) private var dismiss
 	@State private var name: String
 	@State private var isActive: Bool
-	@State private var syncContentOfUnreadArticles = AccountManager.shared.syncArticleContentForUnreadArticles
 	@State private var isShowingCredentials = false
 	@State private var isShowingRemoveConfirmation = false
 	@State private var isShowingLimitationsAndSolutions = false
@@ -46,13 +45,6 @@ struct AccountInspectorView: View {
 					Button(String(localized: "Credentials", comment: "Credentials")) {
 						isShowingCredentials = true
 					}
-				}
-			}
-			if showsSyncContent {
-				Section {
-					Toggle(String(localized: "Sync Content of Unread Articles", comment: "Sync Content of Unread Articles"), isOn: $syncContentOfUnreadArticles)
-				} footer: {
-					Text("Syncing article content increases iCloud storage use, sync time, and battery use.\n\nArticle status and the content of starred articles are always synced.", comment: "Sync content of unread articles footer")
 				}
 			}
 			if showsRemoveAccount {
@@ -90,11 +82,8 @@ struct AccountInspectorView: View {
 		.onChange(of: isActive) {
 			account.isActive = isActive
 		}
-		.onChange(of: syncContentOfUnreadArticles) {
-			AccountManager.shared.syncArticleContentForUnreadArticles = syncContentOfUnreadArticles
-		}
 		.sheet(isPresented: $isShowingCredentials) {
-			credentialsView
+			account.credentialsView()
 		}
 		.sheet(isPresented: $isShowingLimitationsAndSolutions) {
 			SafariView(url: CloudKitWebDocumentation.limitationsAndSolutionsURL)
@@ -120,19 +109,7 @@ private extension AccountInspectorView {
 	}
 
 	var showsCredentials: Bool {
-		!isDefaultAccount && (account.type == .miniflux || CredentialsAccountView.accountTypes.contains(account.type))
-	}
-
-	@ViewBuilder var credentialsView: some View {
-		if account.type == .miniflux {
-			MinifluxAccountView(account: account, didAddAccount: nil)
-		} else {
-			CredentialsAccountView(accountType: account.type, account: account, didAddAccount: nil)
-		}
-	}
-
-	var showsSyncContent: Bool {
-		!isDefaultAccount && account.type == .cloudKit
+		!isDefaultAccount && account.hasCredentialsView
 	}
 
 	var showsRemoveAccount: Bool {

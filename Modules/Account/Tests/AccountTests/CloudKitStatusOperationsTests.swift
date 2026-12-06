@@ -22,7 +22,7 @@ import Testing
 		}
 
 		// A zone without a database fails `fetchChangesInZone` with `CloudKitZoneError.unknown`.
-		let articlesZone = CloudKitArticlesZone(container: nil, syncArticleContentForUnreadArticles: { false })
+		let articlesZone = CloudKitArticlesZone(container: nil)
 		let queue = MainThreadOperationQueue()
 		let op = CloudKitReceiveStatusOperation(articlesZone: articlesZone, accountID: account.accountID, accountDisplayName: account.nameForDisplay)
 
@@ -62,9 +62,9 @@ import Testing
 		await syncDatabase.insertStatuses(orphanStatuses)
 		await syncDatabase.insertStatuses([SyncStatus(articleID: realArticle.articleID, key: .read, flag: true)])
 
-		let articlesZone = CloudKitArticlesZone(container: nil, syncArticleContentForUnreadArticles: { false })
+		let articlesZone = CloudKitArticlesZone(container: nil)
 		let queue = MainThreadOperationQueue()
-		let op = CloudKitSendStatusOperation(account: account, articlesZone: articlesZone, database: syncDatabase, syncArticleContentForUnreadArticles: { false }, syncErrorHandler: nil)
+		let op = CloudKitSendStatusOperation(account: account, articlesZone: articlesZone, database: syncDatabase, syncErrorHandler: nil)
 
 		await withCheckedContinuation { continuation in
 			op.completionBlock = { _ in

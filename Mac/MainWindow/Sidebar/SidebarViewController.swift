@@ -21,6 +21,7 @@ extension Notification.Name {
 	func sidebarSelectionDidChange(_: SidebarViewController, selectedObjects: [AnyObject]?)
 	func unreadCount(for: AnyObject) -> Int
 	func sidebarInvalidatedRestorationState(_: SidebarViewController)
+	func sidebar(_: SidebarViewController, markAllAsRead articles: [Article], in objects: [AnyObject])
 }
 
 @objc final class SidebarViewController: NSViewController, NSOutlineViewDelegate, NSMenuDelegate, UndoableCommandRunner {
@@ -172,49 +173,6 @@ extension Notification.Name {
 		isReadFiltered = state.isReadFiltered
 	}
 
-	/// Restore state using legacy state restoration data.
-	///
-	/// TODO: Delete for NetNewsWire 7.
-	func restoreLegacyState(from state: [AnyHashable: Any]) {
-
-		if let containerExpandedWindowState = state[UserInfoKey.containerExpandedWindowState] as? [[AnyHashable: AnyHashable]] {
-			let containerIdentifiers = containerExpandedWindowState.compactMap( { ContainerIdentifier(userInfo: $0) })
-			expandedTable = Set(containerIdentifiers)
-		}
-
-		guard let selectedFeedsState = state[UserInfoKey.selectedFeedsState] as? [[String: String]] else {
-			return
-		}
-
-		let selectedFeedIdentifiers = Set(selectedFeedsState.compactMap( { SidebarItemIdentifier(userInfo: $0) }))
-		for identifier in selectedFeedIdentifiers {
-			treeControllerDelegate.addFilterException(identifier)
-		}
-
-		rebuildTreeAndReloadDataIfNeeded()
-
-		var selectIndexes = IndexSet()
-
-		func selectFeedsVisitor(node: Node) {
-			if let sidebarItemID = (node.representedObject as? SidebarItemIdentifiable)?.sidebarItemID {
-				if selectedFeedIdentifiers.contains(sidebarItemID) {
-					let row = outlineView.row(forItem: node)
-					if row >= 0 {
-						selectIndexes.insert(row)
-					}
-				}
-			}
-		}
-
-		treeController.visitNodes(selectFeedsVisitor(node:))
-		outlineView.selectRowIndexes(selectIndexes, byExtendingSelection: false)
-		focus()
-
-		if let readFeedsFilterState = state[UserInfoKey.readFeedsFilterState] as? Bool {
-			isReadFiltered = readFeedsFilterState
-		}
-	}
-
 	// MARK: - Notifications
 
 	@objc func unreadCountDidInitialize(_ notification: Notification) {
@@ -350,10 +308,8 @@ extension Notification.Name {
 		guard outlineView.clickedRow == outlineView.selectedRow else {
 			return
 		}
-		if AppDefaults.feedDoubleClickMarkAsRead, let articles = singleSelectedFeed?.fetchUnreadArticles() {
-			if let undoManager = undoManager, let markReadCommand = MarkStatusCommand(initialArticles: Array(articles), markingRead: true, undoManager: undoManager) {
-				runCommand(markReadCommand)
-			}
+		if AppDefaults.feedDoubleClickMarkAsRead, let feed = singleSelectedFeed {
+			delegate?.sidebar(self, markAllAsRead: Array(feed.fetchUnreadArticles()), in: [feed])
 		}
 		openInBrowser(sender)
 	}
@@ -399,6 +355,14 @@ extension Notification.Name {
 			return true
 		}
 		return false
+	}
+
+	/// The feed or folder that `goToNextUnread` would select, without selecting it.
+	func nextSidebarItemWithUnreadArticles(wrappingToTop wrapping: Bool = false) -> SidebarItem? {
+		guard let row = nextSelectableRowWithUnreadArticle(wrappingToTop: wrapping) else {
+			return nil
+		}
+		return nodeForRow(row)?.representedObject as? SidebarItem
 	}
 
 	func goToNextUnread(wrappingToTop wrapping: Bool = false) {

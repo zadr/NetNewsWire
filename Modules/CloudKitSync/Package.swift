@@ -26,7 +26,11 @@ let package = Package(
 		),
 		.testTarget(
 			name: "CloudKitSyncTests",
-			dependencies: ["CloudKitSync"]
+			dependencies: ["CloudKitSync"],
+			swiftSettings: [
+				.enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+				.enableUpcomingFeature("InferIsolatedConformances")
+			]
 		)
 	]
 )

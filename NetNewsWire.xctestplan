@@ -110,6 +110,13 @@
     },
     {
       "target" : {
+        "containerPath" : "container:Modules\/ArticleExtractor",
+        "identifier" : "ArticleExtractorTests",
+        "name" : "ArticleExtractorTests"
+      }
+    },
+    {
+      "target" : {
         "containerPath" : "container:Modules\/Transcription",
         "identifier" : "TranscriptionTests",
         "name" : "TranscriptionTests"
