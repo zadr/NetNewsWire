@@ -18,6 +18,9 @@ final class CloudKitReceiveStatusOperation: MainThreadOperation, @unchecked Send
 	private let accountDisplayName: String
 	private static let logger = cloudKitLogger
 
+	/// Error encountered while receiving statuses, if any. Read after completion.
+	private(set) var error: Error?
+
 	init(articlesZone: CloudKitArticlesZone, accountID: String, accountDisplayName: String) {
 		self.articlesZone = articlesZone
 		self.accountID = accountID
@@ -47,6 +50,7 @@ final class CloudKitReceiveStatusOperation: MainThreadOperation, @unchecked Send
 				Self.logger.debug("iCloud: Finished refreshing article statuses")
 				activityLog.didComplete(id: activityID, message: cloudKitSyncMessage(changed: totals.changed, deleted: totals.deleted))
 			} catch {
+				self.error = error
 				Self.logger.error("iCloud: Receive status error: \(error.localizedDescription)")
 				activityLog.didFail(id: activityID, error: error)
 			}

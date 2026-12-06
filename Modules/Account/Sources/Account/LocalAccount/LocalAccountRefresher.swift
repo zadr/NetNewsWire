@@ -17,7 +17,7 @@ import ActivityLog
 import os
 
 @MainActor protocol LocalAccountRefresherDelegate {
-	func localAccountRefresher(_ refresher: LocalAccountRefresher, articleChanges: ArticleChanges)
+	func localAccountRefresher(_ refresher: LocalAccountRefresher, articleChanges: ArticleChanges) async
 }
 
 @MainActor final class LocalAccountRefresher: ProgressInfoReporter {
@@ -62,8 +62,14 @@ import os
 	private var outstandingParseTasks = 0
 	private var downloadSessionIsComplete = false
 
-	private var completion: (() -> Void)?
+	private var completion: ((Bool) -> Void)?
 	private var isSuspended = false
+	private var wasSuspendedDuringRefresh = false
+	private let startDownloads: ((Set<URL>) -> Void)?
+
+	init(startDownloads: ((Set<URL>) -> Void)? = nil) {
+		self.startDownloads = startDownloads
+	}
 
 	private lazy var downloadSession: DownloadSession = {
 		let session = DownloadSession(delegate: self)
@@ -75,17 +81,20 @@ import os
 
 	private static let logger = Logger(subsystem: Logger.nnwSubsystem, category: "LocalAccountRefresher")
 
-	@MainActor public func refreshFeeds(_ feeds: Set<Feed>) async {
+	/// Returns `true` when the refresh completed normally, or `false` if it was
+	/// suspended/canceled (or superseded) before finishing.
+	@discardableResult
+	@MainActor public func refreshFeeds(_ feeds: Set<Feed>) async -> Bool {
 		await withCheckedContinuation { continuation in
 			Task { @MainActor in
-				refreshFeeds(feeds) {
-					continuation.resume()
+				refreshFeeds(feeds) { completed in
+					continuation.resume(returning: completed)
 				}
 			}
 		}
 	}
 
-	@MainActor private func refreshFeeds(_ feeds: Set<Feed>, completion: (() -> Void)? = nil) {
+	@MainActor private func refreshFeeds(_ feeds: Set<Feed>, completion: ((Bool) -> Void)? = nil) {
 		let specialCaseCutoffDate = Date().bySubtracting(hours: 25)
 
 		var filteredFeeds = Set<Feed>()
@@ -107,6 +116,7 @@ import os
 		updatedArticlesCount = 0
 		outstandingParseTasks = 0
 		downloadSessionIsComplete = false
+		wasSuspendedDuringRefresh = false
 
 		// Create a pending activity for each feed that will be fetched,
 		// to be completed later by the DownloadSessionDelegate callbacks.
@@ -128,10 +138,8 @@ import os
 		guard !filteredFeeds.isEmpty else {
 			// All feeds were skipped. Still need to complete the parent activity.
 			downloadSessionIsComplete = true
-			completeRefreshActivityIfReady()
-			Task { @MainActor in
-				completion?()
-			}
+			self.completion = completion
+			completeRefreshIfReady()
 			return
 		}
 
@@ -148,11 +156,15 @@ import os
 
 		// This refresh replaces any in-flight one, so resume its caller rather than stranding it.
 		if let previousCompletion = self.completion {
-			previousCompletion()
+			previousCompletion(false)
 		}
 
 		self.completion = completion
-		downloadSession.download(urls)
+		if let startDownloads {
+			startDownloads(urls)
+		} else {
+			downloadSession.download(urls)
+		}
 	}
 
 	private var activityOwner: ActivityOwner? {
@@ -164,6 +176,9 @@ import os
 	}
 
 	@MainActor public func suspend() {
+		if completion != nil {
+			wasSuspendedDuringRefresh = true
+		}
 		downloadSession.cancelAll()
 		isSuspended = true
 	}
@@ -248,6 +263,16 @@ import os
 			return
 		}
 
+		// Canceled downloads (such as on app suspension) were never checked, so don't
+		// update lastCheckDate or log them as feed errors.
+		if let error, error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled {
+			wasSuspendedDuringRefresh = true
+			if let activityOwner {
+				ActivityLog.shared.didComplete(activityOwner, kind: ActivityKind.refreshFeedContent(feedURL: feed.url), message: "Canceled", durationIsSignificant: false)
+			}
+			return
+		}
+
 		// Skip updating lastCheckDate on connectivity errors, so the feed
 		// isn't skipped for timing reasons on the next refresh.
 		if !errorIsConnectivityRelated(error) {
@@ -311,7 +336,7 @@ import os
 		Task { @MainActor in
 			defer {
 				self.outstandingParseTasks -= 1
-				self.completeRefreshActivityIfReady()
+				self.completeRefreshIfReady()
 			}
 
 			Self.logger.debug("LocalAccountRefresher: parsing feed for \(url.absoluteString)")
@@ -358,7 +383,7 @@ import os
 				ActivityLog.shared.didComplete(activityOwner, kind: activityKind, message: dataSizeMessage)
 			}
 
-			self.delegate?.localAccountRefresher(self, articleChanges: articleChanges)
+			await self.delegate?.localAccountRefresher(self, articleChanges: articleChanges)
 		}
 	}
 
@@ -382,7 +407,17 @@ import os
 		guard let error, error.domain == NSURLErrorDomain else {
 			return false
 		}
-		let connectivityErrorCodes = [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet]
+		let connectivityErrorCodes = [
+			NSURLErrorCancelled,
+			NSURLErrorTimedOut,
+			NSURLErrorCannotFindHost,
+			NSURLErrorCannotConnectToHost,
+			NSURLErrorNetworkConnectionLost,
+			NSURLErrorDNSLookupFailed,
+			NSURLErrorNotConnectedToInternet,
+			NSURLErrorInternationalRoamingOff,
+			NSURLErrorDataNotAllowed
+		]
 		return connectivityErrorCodes.contains(error.code)
 	}
 
@@ -413,12 +448,7 @@ import os
 		}
 
 		downloadSessionIsComplete = true
-		completeRefreshActivityIfReady()
-
-		Task { @MainActor in
-			completion?()
-			completion = nil
-		}
+		completeRefreshIfReady()
 	}
 }
 
@@ -426,16 +456,21 @@ import os
 
 @MainActor private extension LocalAccountRefresher {
 
-	func completeRefreshActivityIfReady() {
+	func completeRefreshIfReady() {
 		guard downloadSessionIsComplete && outstandingParseTasks == 0 else {
 			return
 		}
-		guard let refreshActivityID else {
-			return
+		if let refreshActivityID {
+			ActivityLog.shared.didComplete(id: refreshActivityID, message: refreshStatsMessage)
+			self.refreshActivityID = nil
 		}
-
-		ActivityLog.shared.didComplete(id: refreshActivityID, message: refreshStatsMessage)
-		self.refreshActivityID = nil
+		if let completion {
+			self.completion = nil
+			let didCompleteWithoutSuspension = !wasSuspendedDuringRefresh
+			Task { @MainActor in
+				completion(didCompleteWithoutSuspension)
+			}
+		}
 	}
 
 	/// Clean up any leftover per-feed activities at the end of a refresh.

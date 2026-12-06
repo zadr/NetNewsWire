@@ -272,7 +272,7 @@ let appName = "NetNewsWire"
 		} else {
 			DispatchQueue.main.async {
 				self.refreshTimer!.timedRefresh(nil)
-				ArticleStatusSyncTimer.shared.timedRefresh(nil)
+				ArticleStatusSyncTimer.shared.update()
 			}
 		}
 		#endif

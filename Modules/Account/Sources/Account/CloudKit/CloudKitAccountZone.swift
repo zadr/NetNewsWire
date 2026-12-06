@@ -228,6 +228,15 @@ enum CloudKitAccountZoneError: LocalizedError {
 						}
 					}
 				case .failure(let error):
+					if Self.isMissingRecordType(error) {
+						do {
+							let externalID = try await self.createContainer(name: "Account", isAccount: true)
+							completion(.success(externalID))
+						} catch let createError {
+							completion(.failure(createError))
+						}
+						return
+					}
 					switch CloudKitZoneResult.resolve(error) {
 					case .success:
 						do {
@@ -249,12 +258,7 @@ enum CloudKitAccountZoneError: LocalizedError {
 							}
 						}
 					default:
-						do {
-							let externalID = try await self.createContainer(name: "Account", isAccount: true)
-							completion(.success(externalID))
-						} catch let createError {
-							completion(.failure(createError))
-						}
+						completion(.failure(CloudKitError(error)))
 					}
 				}
 			}

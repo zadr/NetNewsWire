@@ -53,8 +53,10 @@ import Secrets
 
 		let feeds = account.flattenedFeeds()
 		refresher.accountID = account.accountID
-		await refresher.refreshFeeds(feeds)
-		account.lastRefreshCompletedDate = Date()
+		let completed = await refresher.refreshFeeds(feeds)
+		if completed {
+			account.lastRefreshCompletedDate = Date()
+		}
 	}
 
 	@MainActor func syncArticleStatus() async throws -> Bool {
@@ -178,7 +180,7 @@ import Secrets
 
 extension LocalAccountDelegate: LocalAccountRefresherDelegate {
 
-	func localAccountRefresher(_ refresher: LocalAccountRefresher, articleChanges: ArticleChanges) {
+	func localAccountRefresher(_ refresher: LocalAccountRefresher, articleChanges: ArticleChanges) async {
 	}
 }
 

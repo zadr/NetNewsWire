@@ -158,7 +158,11 @@ import Images
 	}
 
 	@objc func accountRefreshDidFinish(_ note: Notification) {
-		AppDefaults.lastRefresh = Date()
+		Task { @MainActor in
+			if let lastRefreshCompletedDate = AccountManager.shared.lastRefreshCompletedDate {
+				AppDefaults.lastRefresh = lastRefreshCompletedDate
+			}
+		}
 	}
 
 	@objc func handleUnreadCountDisplaySettingDidChange(_ notification: Notification) {

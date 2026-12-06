@@ -67,6 +67,8 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 	private var findOrCreateAccountTask: Task<String, Error>?
 
 	private var isFetchingAccountZoneChanges = false
+	private var isRefreshing = false
+	private var subscribingZoneNames = Set<String>()
 
 	weak var account: Account?
 
@@ -116,7 +118,12 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 		NotificationCenter.default.addObserver(self, selector: #selector(refreshProgressDidChange(_:)), name: .progressInfoDidChange, object: refresher)
 		NotificationCenter.default.addObserver(self, selector: #selector(syncProgressDidChange(_:)), name: .progressInfoDidChange, object: syncProgress)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleCKAccountChanged(_:)), name: .CKAccountChanged, object: nil)
+		NotificationCenter.default.addObserver(self, selector: #selector(handleAppDidBecomeActive(_:)), name: .appDidBecomeActive, object: nil)
 		Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public) did complete")
+	}
+
+	@objc func handleAppDidBecomeActive(_ note: Notification) {
+		lastNoChangeSyncDate = nil
 	}
 
 	// CKAccountChanged can arrive on any thread.
@@ -153,8 +160,12 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 		guard let account else {
 			return
 		}
-		guard refreshProgressInfo.isComplete else {
+		guard !isRefreshing && refreshProgressInfo.isComplete else {
 			return
+		}
+		isRefreshing = true
+		defer {
+			isRefreshing = false
 		}
 
 		syncProgress.reset()
@@ -189,7 +200,8 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 		}
 		Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public)")
 
-		if let lastNoChangeSyncDate, Date().timeIntervalSince(lastNoChangeSyncDate) < Self.noChangeBackoffInterval {
+		let hasPendingStatuses = ((try? await syncDatabase.selectPendingCount()) ?? 0) > 0
+		if !hasPendingStatuses, let lastNoChangeSyncDate, Date().timeIntervalSince(lastNoChangeSyncDate) < Self.noChangeBackoffInterval {
 			Self.logger.debug("CloudKitAccountDelegate: Skipping sync — no changes on last check, backing off")
 			return false
 		}
@@ -217,14 +229,14 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 		guard let delegate = articlesZone.delegate as? CloudKitArticlesZoneDelegate else {
 			return true
 		}
-		return delegate.lastChangedCount == 0 && delegate.lastDeletedCount == 0
+		return delegate.accumulatedChangedCount == 0 && delegate.accumulatedDeletedCount == 0
 	}
 
 	private var accountZoneHasNoChanges: Bool {
 		guard let delegate = accountZone.delegate as? CloudKitAcountZoneDelegate else {
 			return true
 		}
-		return delegate.lastChangedCount == 0 && delegate.lastDeletedCount == 0
+		return delegate.accumulatedChangedCount == 0 && delegate.accumulatedDeletedCount == 0
 	}
 
 	func sendArticleStatus() async throws {
@@ -247,6 +259,8 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 				Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public) did complete")
 				if mainThreadOperation.isCanceled {
 					continuation.resume(throwing: CloudKitAccountDelegateError.unknown)
+				} else if let error = op.error {
+					continuation.resume(throwing: error)
 				} else {
 					continuation.resume(returning: ())
 				}
@@ -709,10 +723,18 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 			}
 			UserDefaults.standard.set(true, forKey: reprocessedFeedsKey)
 			// Now, rather than at the next scheduled refresh. Skipped if the app already started one.
-			if account.externalID != nil {
+			if account.externalID != nil && !Platform.isRunningUnitTests {
 				Task {
 					try? await self.refreshAll()
 				}
+			}
+		}
+
+		// Reconcile diverged devices once after fixing CloudKit fetch/send races and refresh completion.
+		let reconciledKey = Self.reconciledSyncKey(for: account.accountID)
+		if account.externalID != nil && !UserDefaults.standard.bool(forKey: reconciledKey) && !Platform.isRunningUnitTests {
+			Task {
+				try? await self.refreshAll()
 			}
 		}
 
@@ -820,19 +842,28 @@ private extension CloudKitAccountDelegate {
 
 private extension CloudKitAccountDelegate {
 
-	/// Push-subscription setup runs once per zone at first iCloud account add.
+	/// Push-subscription setup runs until it succeeds once per zone.
 	/// Wraps it in an activity so silent failures (offline, account issues) become
 	/// visible — without it, a failed subscription means no future remote pushes.
 	func subscribeToZoneChangesWithActivity(account: Account, zone: any CloudKitZone) {
 		let zoneName = zone.zoneID.zoneName
+		guard !subscribingZoneNames.contains(zoneName) else {
+			return
+		}
+		subscribingZoneNames.insert(zoneName)
+		let subscribedKey = Self.zoneSubscribedKey(for: account.accountID, zoneName: zoneName)
 		Task { [weak self] in
 			guard let self else {
 				return
+			}
+			defer {
+				self.subscribingZoneNames.remove(zoneName)
 			}
 			do {
 				try await account.logActivity(kind: .subscribeToCloudKitZone, detail: zoneName) {
 					try await zone.subscribeToZoneChanges()
 				}
+				UserDefaults.standard.set(true, forKey: subscribedKey)
 			} catch {
 				Self.logger.error("CloudKitAccountDelegate: subscribeToZoneChanges \(zoneName, privacy: .public) error: \(error.localizedDescription)")
 				if let account = self.account {
@@ -840,6 +871,27 @@ private extension CloudKitAccountDelegate {
 				}
 			}
 		}
+	}
+
+	func ensureZoneSubscriptions(for account: Account) {
+		for zone in [accountZone as any CloudKitZone, articlesZone as any CloudKitZone] {
+			let subscribedKey = Self.zoneSubscribedKey(for: account.accountID, zoneName: zone.zoneID.zoneName)
+			if !UserDefaults.standard.bool(forKey: subscribedKey) {
+				subscribeToZoneChangesWithActivity(account: account, zone: zone)
+			}
+		}
+	}
+
+	static func zoneSubscribedKey(for accountID: String, zoneName: String) -> String {
+		"\(accountID)-subscribedToZoneChanges-\(zoneName)"
+	}
+
+	static func reconciledSyncKey(for accountID: String) -> String {
+		"\(accountID)-reconciledCloudKitSyncV2"
+	}
+
+	static func queuedReconciliationStatusesKey(for accountID: String) -> String {
+		"\(accountID)-queuedReconciliationStatusesV2"
 	}
 }
 
@@ -896,6 +948,37 @@ private extension CloudKitAccountDelegate {
 		Self.logger.info("CloudKitAccountDelegate: queued \(syncStatuses.count, privacy: .public) read and starred statuses to send once")
 	}
 
+	/// Queues local read/starred statuses plus recent unread `.new` statuses once during V2
+	/// reconciliation. Read/starred overwrite CloudKit via `modify`, while `.new` uses `saveIfNew`
+	/// so it never overwrites an existing read status from another device.
+	func queueReconciliationStatusesOnce(for account: Account) async {
+		let queuedKey = Self.queuedReconciliationStatusesKey(for: account.accountID)
+		guard !UserDefaults.standard.bool(forKey: queuedKey) else {
+			return
+		}
+
+		let recentCutoffDate = Date().bySubtracting(days: 7)
+		var syncStatuses = Set<SyncStatus>()
+		for feed in account.flattenedFeeds() {
+			for article in await account.fetchArticlesAsync(.feed(feed)) {
+				if article.status.read {
+					syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .read, flag: true))
+				} else if !article.status.starred {
+					let articleDate = article.datePublished ?? article.dateModified ?? article.status.dateArrived
+					if articleDate > recentCutoffDate {
+						syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .new, flag: true))
+					}
+				}
+				if article.status.starred {
+					syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .starred, flag: true))
+				}
+			}
+		}
+		await syncDatabase.insertStatuses(syncStatuses)
+		UserDefaults.standard.set(true, forKey: queuedKey)
+		Self.logger.info("CloudKitAccountDelegate: queued \(syncStatuses.count, privacy: .public) reconciliation statuses to send once")
+	}
+
 	/// Fetches changes to the account’s folders and feeds. One at a time: a fetch that’s
 	/// already running, such as a refresh’s, finishes first.
 	func fetchAccountZoneChanges(for account: Account) async throws {
@@ -907,6 +990,8 @@ private extension CloudKitAccountDelegate {
 			isFetchingAccountZoneChanges = false
 		}
 
+		(accountZone.delegate as? CloudKitAcountZoneDelegate)?.resetAccumulation()
+
 		let activityLog = ActivityLog.shared
 		let fetchChangesDetail = "Fetching account zone changes \(activityLog.nextTaskNumberString())"
 		try await activityLog.logActivity(owner: account.activityOwner, kind: .refreshFeedList, detail: fetchChangesDetail) {
@@ -915,6 +1000,13 @@ private extension CloudKitAccountDelegate {
 	}
 
 	func initialRefreshAll(for account: Account) async throws {
+		guard !isRefreshing else {
+			return
+		}
+		isRefreshing = true
+		defer {
+			isRefreshing = false
+		}
 		try await performRefreshAll(for: account, sendArticleStatus: false)
 	}
 
@@ -943,8 +1035,10 @@ private extension CloudKitAccountDelegate {
 		Self.logger.info("CloudKitAccountDelegate: iCloud account unavailable — refreshing feeds without syncing")
 		refresher.accountID = account.accountID
 		refresher.publishesRefreshActivity = true
-		await refresher.refreshFeeds(account.flattenedFeeds())
-		account.lastRefreshCompletedDate = Date()
+		let completedFeedsRefresh = await refresher.refreshFeeds(account.flattenedFeeds())
+		if completedFeedsRefresh {
+			account.lastRefreshCompletedDate = Date()
+		}
 	}
 
 	func performRefreshAll(for account: Account, sendArticleStatus: Bool) async throws {
@@ -977,6 +1071,16 @@ private extension CloudKitAccountDelegate {
 			}
 		}
 
+		let reconciledKey = Self.reconciledSyncKey(for: account.accountID)
+		let needsReconciliation = sendArticleStatus && !UserDefaults.standard.bool(forKey: reconciledKey)
+		if needsReconciliation {
+			accountZone.resetChangeToken()
+			for feed in account.flattenedFeeds() {
+				feed.cacheControlInfo = nil
+				feed.lastCheckDate = nil
+			}
+		}
+
 		// When iCloud fails, note the error but keep going — downloading feeds requires
 		// no iCloud, and syncing catches up on a later refresh.
 		// <https://github.com/Ranchero-Software/NetNewsWire/issues/4115>
@@ -994,41 +1098,70 @@ private extension CloudKitAccountDelegate {
 		}
 		syncProgress.completeTask()
 
+		if iCloudError == nil {
+			ensureZoneSubscriptions(for: account)
+		}
+
 		let feeds = account.flattenedFeeds()
 
 		// Skip the remaining iCloud stages when one has already failed — they’d fail the same way.
 		if iCloudError == nil {
-			do {
-				try await refreshArticleStatus()
-			} catch {
-				account.postSyncError(error, operation: "Refreshing article status")
-				iCloudError = error
+			if needsReconciliation {
+				do {
+					await queueReconciliationStatusesOnce(for: account)
+					let sendResult = try await self.sendArticleStatus(account: account, showProgress: false)
+					if sendResult.didFail {
+						iCloudError = sendResult.error ?? CloudKitAccountDelegateError.unknown
+					} else {
+						articlesZone.resetChangeToken()
+						try await refreshArticleStatus()
+					}
+				} catch {
+					account.postSyncError(error, operation: "Refreshing article status")
+					iCloudError = error
+				}
+			} else {
+				do {
+					try await refreshArticleStatus()
+				} catch {
+					account.postSyncError(error, operation: "Refreshing article status")
+					iCloudError = error
+				}
 			}
 		}
 		syncProgress.completeTask()
 
 		refresher.accountID = account.accountID
 		refresher.publishesRefreshActivity = false
-		await refresher.refreshFeeds(feeds)
+		let completedFeedsRefresh = await refresher.refreshFeeds(feeds)
 		refreshCompletionMessage = refresher.refreshStatsMessage
 
 		if sendArticleStatus && iCloudError == nil {
 			do {
-				_ = try await self.sendArticleStatus(account: account, showProgress: true)
+				let sendResult = try await self.sendArticleStatus(account: account, showProgress: true)
+				if sendResult.didFail {
+					iCloudError = sendResult.error ?? CloudKitAccountDelegateError.unknown
+				}
 			} catch {
 				account.postSyncError(error, operation: "Sending article status")
 				iCloudError = error
 			}
 		}
 
-		syncProgress.reset()
-
 		if let iCloudError {
+			syncProgress.reset()
 			throw iCloudError
 		}
 
-		account.lastRefreshCompletedDate = Date()
-		refreshFinishedSuccessfully = true
+		if completedFeedsRefresh {
+			if needsReconciliation {
+				UserDefaults.standard.set(true, forKey: reconciledKey)
+			}
+			account.lastRefreshCompletedDate = Date()
+			refreshFinishedSuccessfully = true
+		}
+
+		syncProgress.reset()
 	}
 
 	func createRSSFeed(for account: Account, url: URL, editedName: String?, container: Container, validateFeed: Bool) async throws -> Feed {
@@ -1178,9 +1311,9 @@ private extension CloudKitAccountDelegate {
 				_ = try await sendArticleStatus(account: account, showProgress: true)
 
 				do {
-					try await articlesZone.fetchChangesInZone()
+					try await refreshArticleStatus()
 				} catch {
-					Self.logger.error("CloudKitAccountDelegate: fetchChangesInZone error: \(error.localizedDescription)")
+					Self.logger.error("CloudKitAccountDelegate: refreshArticleStatus error: \(error.localizedDescription)")
 					if let account = self.account {
 						account.postSyncError(error, operation: "Fetching zone changes")
 					}
@@ -1226,14 +1359,18 @@ private extension CloudKitAccountDelegate {
 		})
 		Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public)")
 		await syncDatabase.insertStatuses(syncStatuses)
+		lastNoChangeSyncDate = nil
+		if let account {
+			NotificationCenter.default.post(name: .AccountDidQueueArticleStatuses, object: account)
+		}
 		Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public) did complete")
 	}
 
-	/// Returns the number of statuses successfully sent, and whether any failed to send.
-	func sendArticleStatus(account: Account, showProgress: Bool) async throws -> (sentCount: Int, didFail: Bool) {
+	/// Returns the number of statuses successfully sent, whether any failed to send, and the error if one occurred.
+	func sendArticleStatus(account: Account, showProgress: Bool) async throws -> (sentCount: Int, didFail: Bool, error: Error?) {
 		Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public)")
 		await queueAllReadAndStarredStatusesOnce(for: account)
-		return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(sentCount: Int, didFail: Bool), Error>) in
+		return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(sentCount: Int, didFail: Bool, error: Error?), Error>) in
 			let op = CloudKitSendStatusOperation(account: account,
 												 articlesZone: articlesZone,
 												 database: syncDatabase,
@@ -1244,7 +1381,7 @@ private extension CloudKitAccountDelegate {
 				if mainThreadOperation.isCanceled {
 					continuation.resume(throwing: CloudKitAccountDelegateError.unknown)
 				} else {
-					continuation.resume(returning: (op.sentCount, op.didFail))
+					continuation.resume(returning: (op.sentCount, op.didFail, op.error))
 				}
 			}
 			mainThreadOperationQueue.add(op)
@@ -1327,11 +1464,9 @@ private extension CloudKitAccountDelegate {
 
 extension CloudKitAccountDelegate: LocalAccountRefresherDelegate {
 
-	func localAccountRefresher(_ refresher: LocalAccountRefresher, articleChanges: ArticleChanges) {
-		Task {
-			await storeArticleChanges(new: articleChanges.new,
-									  updated: articleChanges.updated,
-									  deleted: articleChanges.deleted)
-		}
+	func localAccountRefresher(_ refresher: LocalAccountRefresher, articleChanges: ArticleChanges) async {
+		await storeArticleChanges(new: articleChanges.new,
+								  updated: articleChanges.updated,
+								  deleted: articleChanges.deleted)
 	}
 }

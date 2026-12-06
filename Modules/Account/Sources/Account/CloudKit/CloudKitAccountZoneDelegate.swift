@@ -19,6 +19,7 @@ final class CloudKitAcountZoneDelegate: CloudKitZoneDelegate {
 	private typealias UnclaimedFeed = (url: URL, name: String?, editedName: String?, homePageURL: String?, feedExternalID: String)
 	private var newUnclaimedFeeds = [String: [UnclaimedFeed]]()
 	private var existingUnclaimedFeeds = [String: [Feed]]()
+	private var knownAccountContainerExternalIDs = Set<String>()
 
 	weak var account: Account?
 	weak var articlesZone: CloudKitArticlesZone?
@@ -28,14 +29,30 @@ final class CloudKitAcountZoneDelegate: CloudKitZoneDelegate {
 	/// Number of records deleted in the most recent sync.
 	private(set) var lastDeletedCount = 0
 
-	init(account: Account, articlesZone: CloudKitArticlesZone?) {
+	/// Running totals across all pages of the current account zone fetch.
+	private(set) var accumulatedChangedCount = 0
+	private(set) var accumulatedDeletedCount = 0
+
+	@MainActor init(account: Account, articlesZone: CloudKitArticlesZone?) {
 		self.account = account
 		self.articlesZone = articlesZone
+		let savedIDs = UserDefaults.standard.stringArray(forKey: Self.accountContainerIDsKey(for: account.accountID)) ?? []
+		self.knownAccountContainerExternalIDs = Set(savedIDs)
+		if let externalID = account.externalID {
+			self.knownAccountContainerExternalIDs.insert(externalID)
+		}
+	}
+
+	func resetAccumulation() {
+		accumulatedChangedCount = 0
+		accumulatedDeletedCount = 0
 	}
 
 	@MainActor func cloudKitDidModify(changed: [CKRecord], deleted: [CloudKitRecordKey]) async throws {
 		lastChangedCount = changed.count
 		lastDeletedCount = deleted.count
+		accumulatedChangedCount += changed.count
+		accumulatedDeletedCount += deleted.count
 		for deletedRecordKey in deleted {
 			switch deletedRecordKey.recordType {
 			case CloudKitAccountZone.CloudKitFeed.recordType:
@@ -75,7 +92,7 @@ final class CloudKitAcountZoneDelegate: CloudKitZoneDelegate {
 			updateFeed(feed, name: name, editedName: editedName, homePageURL: homePageURL, containerExternalIDs: containerExternalIDs)
 		} else {
 			for containerExternalID in containerExternalIDs {
-				if let container = account.existingContainer(withExternalID: containerExternalID) {
+				if let container = existingContainer(for: containerExternalID) {
 					createFeedIfNecessary(url: url, name: name, editedName: editedName, homePageURL: homePageURL, feedExternalID: record.externalID, container: container)
 				} else {
 					addNewUnclaimedFeed(url: url, name: name, editedName: editedName, homePageURL: homePageURL, feedExternalID: record.externalID, containerExternalID: containerExternalID)
@@ -148,13 +165,40 @@ final class CloudKitAcountZoneDelegate: CloudKitZoneDelegate {
 
 private extension CloudKitAcountZoneDelegate {
 
+	static func accountContainerIDsKey(for accountID: String) -> String {
+		"\(accountID)-cloudKitAccountContainerExternalIDs"
+	}
+
+	@MainActor func existingContainer(for containerExternalID: String) -> Container? {
+		guard let account else { return nil }
+		if containerExternalID == account.externalID || knownAccountContainerExternalIDs.contains(containerExternalID) {
+			return account
+		}
+		return account.existingFolder(withExternalID: containerExternalID)
+	}
+
+	@MainActor func normalizeContainerExternalID(_ containerExternalID: String) -> String {
+		guard let account, let accountExternalID = account.externalID else {
+			return containerExternalID
+		}
+		if knownAccountContainerExternalIDs.contains(containerExternalID) {
+			return accountExternalID
+		}
+		return containerExternalID
+	}
+
 	/// Top-level feeds name the account’s iCloud record as their container. Fetched before a new
 	/// account knows that record, they wait for it like feeds wait for a folder, so place them now.
+	/// Remember every account container ID seen so feeds created under a duplicate account container
+	/// from another device still resolve to the top-level account on subsequent incremental fetches.
 	@MainActor func addAccountRecord(_ externalID: String) {
 		guard let account else { return }
 
 		if account.externalID == nil {
 			account.externalID = externalID
+		}
+		if knownAccountContainerExternalIDs.insert(externalID).inserted {
+			UserDefaults.standard.set(Array(knownAccountContainerExternalIDs).sorted(), forKey: Self.accountContainerIDsKey(for: account.accountID))
 		}
 
 		if let newUnclaimedFeeds = newUnclaimedFeeds.removeValue(forKey: externalID) {
@@ -184,8 +228,9 @@ private extension CloudKitAcountZoneDelegate {
 
 		let existingContainers = account.existingContainers(withFeed: feed)
 		let existingContainerExternalIds = existingContainers.compactMap { $0.externalID }
+		let normalizedTargetContainerIDs = Array(NSOrderedSet(array: containerExternalIDs.map { normalizeContainerExternalID($0) })) as? [String] ?? containerExternalIDs
 
-		let diff = containerExternalIDs.difference(from: existingContainerExternalIds)
+		let diff = normalizedTargetContainerIDs.difference(from: existingContainerExternalIds)
 
 		for change in diff {
 			switch change {
@@ -194,7 +239,7 @@ private extension CloudKitAcountZoneDelegate {
 					container.removeFeedFromTreeAtTopLevel(feed)
 				}
 			case .insert(_, let externalID, _):
-				if let container = account.existingContainer(withExternalID: externalID) {
+				if let container = existingContainer(for: externalID) {
 					container.addFeedToTreeAtTopLevel(feed)
 				} else {
 					addExistingUnclaimedFeed(feed, containerExternalID: externalID)
@@ -213,7 +258,8 @@ private extension CloudKitAcountZoneDelegate {
 	@MainActor func createFeedIfNecessary(url: URL, name: String?, editedName: String?, homePageURL: String?, feedExternalID: String, container: Container) {
 		guard let account = account else { return  }
 
-		if account.existingFeed(withExternalID: feedExternalID) != nil {
+		if let existingFeed = account.existingFeed(withExternalID: feedExternalID) {
+			container.addFeedToTreeAtTopLevel(existingFeed)
 			return
 		}
 

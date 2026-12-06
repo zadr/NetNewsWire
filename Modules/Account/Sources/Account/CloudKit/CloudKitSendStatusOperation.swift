@@ -32,6 +32,9 @@ final class CloudKitSendStatusOperation: MainThreadOperation, @unchecked Sendabl
 	/// Whether any statuses failed to send. Read after the operation completes.
 	private(set) var didFail = false
 
+	/// Error encountered while sending statuses, if any. Read after the operation completes.
+	private(set) var error: Error?
+
 	init(account: Account, articlesZone: CloudKitArticlesZone, database: SyncDatabase, syncArticleContentForUnreadArticles: @escaping @Sendable () -> Bool, syncErrorHandler: CloudKitSyncErrorHandler?) {
 		self.account = account
 		self.accountID = account.accountID
@@ -68,6 +71,7 @@ final class CloudKitSendStatusOperation: MainThreadOperation, @unchecked Sendabl
 				}
 			} catch {
 				self.didFail = true
+				self.error = error
 				Self.logger.debug("iCloud: Send status error: \(error.localizedDescription)")
 				activityLog.didFail(id: activityID, error: error)
 			}
@@ -82,6 +86,10 @@ final class CloudKitSendStatusOperation: MainThreadOperation, @unchecked Sendabl
 
 	/// Returns the total number of statuses sent and the subset whose article content was also uploaded.
 	func selectForProcessing() async throws -> SendResult {
+		guard !isCanceled else {
+			return (0, 0)
+		}
+
 		// A failed read is an error, not an empty queue — reporting it as “No statuses to send”
 		// hid statuses that never went out.
 		let syncStatuses = try await syncDatabase.selectForProcessing(limit: blockSize)
@@ -97,15 +105,14 @@ final class CloudKitSendStatusOperation: MainThreadOperation, @unchecked Sendabl
 		return (batch.sent + rest.sent, batch.withContent + rest.withContent)
 	}
 
-	/// Returns the batch's send counts, or nil if processing should stop
-	/// (account/zone gone, or no usable articles for the batch).
+	/// Returns the batch's send counts, or nil if processing should stop (account/zone gone).
 	func processStatuses(_ syncStatuses: [SyncStatus]) async throws -> SendResult? {
 		guard let account, let articlesZone else {
 			return nil
 		}
 
-		let articleIDs = syncStatuses.map({ $0.articleID })
-		let articles = await account.fetchArticlesAsync(.articleIDs(Set(articleIDs)))
+		let articleIDs = Set(syncStatuses.map({ $0.articleID }))
+		let articles = await account.fetchArticlesAsync(.articleIDs(articleIDs))
 
 		let syncStatusesDict = Dictionary(grouping: syncStatuses, by: { $0.articleID })
 		let articlesDict = articles.reduce(into: [String: Article]()) { result, article in
@@ -115,11 +122,16 @@ final class CloudKitSendStatusOperation: MainThreadOperation, @unchecked Sendabl
 			CloudKitArticleStatusUpdate(articleID: key, statuses: value, article: articlesDict[key], syncArticleContentForUnreadArticles: self.syncArticleContentForUnreadArticles)
 		}
 
-		// We somehow have new status records but the articles didn't come back
-		// in the fetch. Clean up those sync records and stop processing.
+		// Drop orphaned sync rows (such as `.new` for articles no longer in the local DB)
+		// so they don't stay stuck at the front of syncStatus or abort subsequent batches.
+		let validArticleIDs = Set(statusUpdates.map({ $0.articleID }))
+		let orphanedArticleIDs = articleIDs.subtracting(validArticleIDs)
+		if !orphanedArticleIDs.isEmpty {
+			await syncDatabase.deleteSelectedForProcessing(orphanedArticleIDs)
+		}
+
 		if statusUpdates.isEmpty {
-			await syncDatabase.deleteSelectedForProcessing(Set(articleIDs))
-			return nil
+			return (0, 0)
 		}
 
 		do {
@@ -131,10 +143,10 @@ final class CloudKitSendStatusOperation: MainThreadOperation, @unchecked Sendabl
 					try await articlesZone.modifyArticles(statusUpdates)
 				}
 			)
-			await syncDatabase.deleteSelectedForProcessing(Set(statusUpdates.map({ $0.articleID })))
+			await syncDatabase.deleteSelectedForProcessing(validArticleIDs)
 			return (statusUpdates.count, withContent)
 		} catch {
-			await syncDatabase.resetSelectedForProcessing(Set(syncStatuses.map({ $0.articleID })))
+			await syncDatabase.resetSelectedForProcessing(validArticleIDs)
 			syncErrorHandler?(error, "Sending article status", #fileID, #function, #line)
 			Self.logger.error("iCloud: Send article status modify articles error: \(error.localizedDescription)")
 			throw error
