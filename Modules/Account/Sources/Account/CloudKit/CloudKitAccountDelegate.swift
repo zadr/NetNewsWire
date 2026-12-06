@@ -135,7 +135,7 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 			iCloudAccountIsUnavailable = false
 			if wasUnavailable {
 				Self.logger.info("CloudKitAccountDelegate: iCloud account changed — refreshing")
-				try? await refreshAll()
+				await AccountManager.shared.refreshAll()
 			}
 		}
 	}
@@ -716,6 +716,8 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 
 		// Article records from iCloud didn’t have attachments, so applying one erased the article’s —
 		// a podcast episode’s audio, for one. Download and process every feed in full once, to bring them back.
+		// Leave the refresh itself to the app’s normal launch/foreground refresh via AccountManager so
+		// CombinedRefreshProgress stays in sync and Refresh is never silently locked out.
 		let reprocessedFeedsKey = "\(account.accountID)-reprocessedFeedsToRestoreAttachments"
 		if !UserDefaults.standard.bool(forKey: reprocessedFeedsKey) {
 			for feed in account.flattenedFeeds() {
@@ -724,20 +726,6 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 				feed.lastCheckDate = nil
 			}
 			UserDefaults.standard.set(true, forKey: reprocessedFeedsKey)
-			// Now, rather than at the next scheduled refresh. Skipped if the app already started one.
-			if account.externalID != nil && !Platform.isRunningUnitTests {
-				Task {
-					try? await self.refreshAll()
-				}
-			}
-		}
-
-		// Reconcile diverged devices once after fixing CloudKit fetch/send races and refresh completion.
-		let reconciledKey = Self.reconciledSyncKey(for: account.accountID)
-		if account.externalID != nil && !UserDefaults.standard.bool(forKey: reconciledKey) && !Platform.isRunningUnitTests {
-			Task {
-				try? await self.refreshAll()
-			}
 		}
 
 		// Check to see if this is a new account and initialize anything we need
@@ -887,13 +875,24 @@ private extension CloudKitAccountDelegate {
 	static func zoneSubscribedKey(for accountID: String, zoneName: String) -> String {
 		"\(accountID)-subscribedToZoneChanges-\(zoneName)"
 	}
+}
+
+extension CloudKitAccountDelegate {
 
 	static func reconciledSyncKey(for accountID: String) -> String {
-		"\(accountID)-reconciledCloudKitSyncV2"
+		"\(accountID)-reconciledCloudKitSyncV3"
 	}
 
-	static func queuedReconciliationStatusesKey(for accountID: String) -> String {
+	static func queuedReconciliationStatusesV2Key(for accountID: String) -> String {
 		"\(accountID)-queuedReconciliationStatusesV2"
+	}
+
+	static func cleanedReconciliationQueueKey(for accountID: String) -> String {
+		"\(accountID)-cleanedReconciliationQueueV3"
+	}
+
+	static func queuedRecentReconciliationStatusesKey(for accountID: String) -> String {
+		"\(accountID)-queuedRecentReconciliationStatusesV3"
 	}
 }
 
@@ -950,36 +949,88 @@ private extension CloudKitAccountDelegate {
 		Self.logger.info("CloudKitAccountDelegate: queued \(syncStatuses.count, privacy: .public) read and starred statuses to send once")
 	}
 
-	/// Queues local read/starred statuses plus recent unread `.new` statuses once during V2
-	/// reconciliation. Read/starred overwrite CloudKit via `modify`, while `.new` uses `saveIfNew`
-	/// so it never overwrites an existing read status from another device.
-	func queueReconciliationStatusesOnce(for account: Account) async {
-		let queuedKey = Self.queuedReconciliationStatusesKey(for: account.accountID)
+	func pruneBloatedReconciliationQueueOnce(for account: Account) async {
+		await Self.pruneBloatedReconciliationQueueOnce(for: account, syncDatabase: syncDatabase, userDefaults: .standard)
+	}
+
+	func queueRecentReconciliationStatusesOnce(for account: Account) async {
+		let queuedKey = Self.queuedRecentReconciliationStatusesKey(for: account.accountID)
 		guard !UserDefaults.standard.bool(forKey: queuedKey) else {
 			return
 		}
 
-		let recentCutoffDate = Date().bySubtracting(days: 7)
-		var syncStatuses = Set<SyncStatus>()
+		await Self.queueRecentReadAndStarredStatuses(for: account, syncDatabase: syncDatabase, days: 7, maxArticles: 450)
+		UserDefaults.standard.set(true, forKey: queuedKey)
+	}
+}
+
+extension CloudKitAccountDelegate {
+
+	/// Build 7244 queued every historical article in the local DB into `Sync.sqlite3` under
+	/// `queuedReconciliationStatusesV2`, stalling refresh behind tens of thousands of CloudKit writes.
+	/// If this device hit that migration and still has a runaway backlog, replace it once with just
+	/// recent read/starred statuses so refresh completes quickly.
+	static func pruneBloatedReconciliationQueueOnce(for account: Account, syncDatabase: SyncDatabase, userDefaults: UserDefaults, threshold: Int = 500) async {
+		let cleanedKey = Self.cleanedReconciliationQueueKey(for: account.accountID)
+		guard !userDefaults.bool(forKey: cleanedKey) else {
+			return
+		}
+		defer {
+			userDefaults.set(true, forKey: cleanedKey)
+		}
+
+		let v2QueuedKey = Self.queuedReconciliationStatusesV2Key(for: account.accountID)
+		guard userDefaults.bool(forKey: v2QueuedKey) else {
+			return
+		}
+
+		let pendingCount = (try? await syncDatabase.selectPendingCount()) ?? 0
+		guard pendingCount > threshold else {
+			return
+		}
+
+		await syncDatabase.deleteAllStatuses()
+		await queueRecentReadAndStarredStatuses(for: account, syncDatabase: syncDatabase, days: 7, maxArticles: 450)
+		userDefaults.set(true, forKey: Self.queuedRecentReconciliationStatusesKey(for: account.accountID))
+		Self.logger.info("CloudKitAccountDelegate: pruned bloated V2 reconciliation queue (\(pendingCount, privacy: .public) rows)")
+	}
+
+	static func queueRecentReadAndStarredStatuses(for account: Account, syncDatabase: SyncDatabase, days: Int, maxArticles: Int) async {
+		let recentCutoffDate = Date().bySubtracting(days: days)
+		var recentCandidates = [(date: Date, article: Article)]()
+
 		for feed in account.flattenedFeeds() {
 			for article in await account.fetchArticlesAsync(.feed(feed)) {
-				if article.status.read {
-					syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .read, flag: true))
-				} else if !article.status.starred {
-					let articleDate = article.datePublished ?? article.dateModified ?? article.status.dateArrived
-					if articleDate > recentCutoffDate {
-						syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .new, flag: true))
-					}
+				guard article.status.read || article.status.starred else {
+					continue
 				}
-				if article.status.starred {
-					syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .starred, flag: true))
+				let articleDate = article.datePublished ?? article.dateModified ?? article.status.dateArrived
+				if articleDate > recentCutoffDate {
+					recentCandidates.append((articleDate, article))
 				}
 			}
 		}
-		await syncDatabase.insertStatuses(syncStatuses)
-		UserDefaults.standard.set(true, forKey: queuedKey)
-		Self.logger.info("CloudKitAccountDelegate: queued \(syncStatuses.count, privacy: .public) reconciliation statuses to send once")
+
+		recentCandidates.sort { $0.date > $1.date }
+		var syncStatuses = Set<SyncStatus>()
+		for candidate in recentCandidates.prefix(maxArticles) {
+			let article = candidate.article
+			if article.status.read {
+				syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .read, flag: true))
+			}
+			if article.status.starred {
+				syncStatuses.insert(SyncStatus(articleID: article.articleID, key: .starred, flag: true))
+			}
+		}
+
+		if !syncStatuses.isEmpty {
+			await syncDatabase.insertStatuses(syncStatuses)
+		}
+		Self.logger.info("CloudKitAccountDelegate: queued \(syncStatuses.count, privacy: .public) recent reconciliation statuses")
 	}
+}
+
+private extension CloudKitAccountDelegate {
 
 	/// Fetches changes to the account’s folders and feeds. One at a time: a fetch that’s
 	/// already running, such as a refresh’s, finishes first.
@@ -1051,6 +1102,9 @@ private extension CloudKitAccountDelegate {
 		}
 
 		syncProgress.addTasks(3)
+		defer {
+			syncProgress.reset()
+		}
 
 		let activityLog = ActivityLog.shared
 		let owner = account.activityOwner
@@ -1073,9 +1127,13 @@ private extension CloudKitAccountDelegate {
 			}
 		}
 
+		await pruneBloatedReconciliationQueueOnce(for: account)
+
 		let reconciledKey = Self.reconciledSyncKey(for: account.accountID)
 		let needsReconciliation = sendArticleStatus && !UserDefaults.standard.bool(forKey: reconciledKey)
 		if needsReconciliation {
+			// Account zone only stores folders and feeds (typically 1 page), so resetting its token
+			// is fast and recovers any feeds missing on one device.
 			accountZone.resetChangeToken()
 			for feed in account.flattenedFeeds() {
 				feed.cacheControlInfo = nil
@@ -1108,27 +1166,11 @@ private extension CloudKitAccountDelegate {
 
 		// Skip the remaining iCloud stages when one has already failed — they’d fail the same way.
 		if iCloudError == nil {
-			if needsReconciliation {
-				do {
-					await queueReconciliationStatusesOnce(for: account)
-					let sendResult = try await self.sendArticleStatus(account: account, showProgress: false)
-					if sendResult.didFail {
-						iCloudError = sendResult.error ?? CloudKitAccountDelegateError.unknown
-					} else {
-						articlesZone.resetChangeToken()
-						try await refreshArticleStatus()
-					}
-				} catch {
-					account.postSyncError(error, operation: "Refreshing article status")
-					iCloudError = error
-				}
-			} else {
-				do {
-					try await refreshArticleStatus()
-				} catch {
-					account.postSyncError(error, operation: "Refreshing article status")
-					iCloudError = error
-				}
+			do {
+				try await refreshArticleStatus()
+			} catch {
+				account.postSyncError(error, operation: "Refreshing article status")
+				iCloudError = error
 			}
 		}
 		syncProgress.completeTask()
@@ -1139,6 +1181,9 @@ private extension CloudKitAccountDelegate {
 		refreshCompletionMessage = refresher.refreshStatsMessage
 
 		if sendArticleStatus && iCloudError == nil {
+			if needsReconciliation {
+				await queueRecentReconciliationStatusesOnce(for: account)
+			}
 			do {
 				let sendResult = try await self.sendArticleStatus(account: account, showProgress: true)
 				if sendResult.didFail {
@@ -1151,7 +1196,6 @@ private extension CloudKitAccountDelegate {
 		}
 
 		if let iCloudError {
-			syncProgress.reset()
 			throw iCloudError
 		}
 
@@ -1162,8 +1206,6 @@ private extension CloudKitAccountDelegate {
 			account.lastRefreshCompletedDate = Date()
 			refreshFinishedSuccessfully = true
 		}
-
-		syncProgress.reset()
 	}
 
 	func createRSSFeed(for account: Account, url: URL, editedName: String?, container: Container, validateFeed: Bool) async throws -> Feed {
@@ -1372,6 +1414,7 @@ private extension CloudKitAccountDelegate {
 	func sendArticleStatus(account: Account, showProgress: Bool) async throws -> (sentCount: Int, didFail: Bool, error: Error?) {
 		Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public)")
 		await queueAllReadAndStarredStatusesOnce(for: account)
+		await pruneBloatedReconciliationQueueOnce(for: account)
 		return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(sentCount: Int, didFail: Bool, error: Error?), Error>) in
 			let op = CloudKitSendStatusOperation(account: account,
 												 articlesZone: articlesZone,

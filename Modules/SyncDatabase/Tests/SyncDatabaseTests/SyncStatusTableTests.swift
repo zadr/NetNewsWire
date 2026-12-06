@@ -77,4 +77,14 @@ import SyncDatabase
 		#expect(try await database.selectForProcessing().isEmpty)
 		#expect(try await database.selectPendingCount() == 0)
 	}
+
+	@Test func deleteAllStatusesClearsQueue() async throws {
+		let statuses = Set((0..<25).map { SyncStatus(articleID: "article-\($0)", key: .read, flag: true) })
+		await database.insertStatuses(statuses)
+		#expect(try await database.selectPendingCount() == 25)
+
+		await database.deleteAllStatuses()
+		#expect(try await database.selectPendingCount() == 0)
+		#expect(try await database.selectForProcessing().isEmpty)
+	}
 }

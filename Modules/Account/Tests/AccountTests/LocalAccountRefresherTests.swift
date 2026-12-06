@@ -83,7 +83,7 @@ import Testing
 		#expect(delegate.receivedNewCount == 1)
 	}
 
-	@Test func canceledDownloadDoesNotUpdateLastCheckDateAndMarksRefreshIncomplete() async throws {
+	@Test func canceledDownloadDuringSuspendDoesNotUpdateLastCheckDateAndMarksRefreshIncomplete() async throws {
 		let account = accountManager.createAccount(type: .onMyMac)
 		defer {
 			accountManager.deleteAccount(account)
@@ -100,6 +100,7 @@ import Testing
 			guard let refresher = capturedRefresher, let url = urls.first else {
 				return
 			}
+			refresher.suspend()
 			let cancelError = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)
 			refresher.downloadSession(dummySession, downloadDidComplete: url, response: nil, data: Data(), error: cancelError)
 			refresher.downloadSessionDidComplete(dummySession)
@@ -110,5 +111,94 @@ import Testing
 
 		#expect(!completed)
 		#expect(feed.lastCheckDate == nil)
+	}
+
+	@Test func canceledSingleDownloadWithoutSuspendStillCompletesRefresh() async throws {
+		let account = accountManager.createAccount(type: .onMyMac)
+		defer {
+			accountManager.deleteAccount(account)
+		}
+
+		let feedURLString = "https://example.com/single-canceled-feed.xml"
+		let feed = account.createFeed(with: "Canceled", url: feedURLString, feedID: feedURLString, homePageURL: nil)
+		account.addFeedToTreeAtTopLevel(feed)
+
+		let dummySession = DownloadSession(delegate: DummyDownloadDelegate())
+		var capturedRefresher: LocalAccountRefresher?
+		let refresher = LocalAccountRefresher { urls in
+			guard let refresher = capturedRefresher, let url = urls.first else {
+				return
+			}
+			let cancelError = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)
+			refresher.downloadSession(dummySession, downloadDidComplete: url, response: nil, data: Data(), error: cancelError)
+			refresher.downloadSessionDidComplete(dummySession)
+		}
+		capturedRefresher = refresher
+
+		let completed = await refresher.refreshFeeds([feed])
+
+		#expect(completed)
+		#expect(feed.lastCheckDate == nil)
+	}
+
+	@Test func supersededRefreshWithInFlightParseTaskDoesNotHangNextRefresh() async throws {
+		let account = accountManager.createAccount(type: .onMyMac)
+		defer {
+			accountManager.deleteAccount(account)
+		}
+
+		let feed1URLString = "https://example.com/superseded-feed-1.xml"
+		let feed1 = account.createFeed(with: "Feed 1", url: feed1URLString, feedID: feed1URLString, homePageURL: nil)
+		let feed2URLString = "https://example.com/superseded-feed-2.xml"
+		let feed2 = account.createFeed(with: "Feed 2", url: feed2URLString, feedID: feed2URLString, homePageURL: nil)
+		account.addFeedToTreeAtTopLevel(feed1)
+		account.addFeedToTreeAtTopLevel(feed2)
+
+		let rssData = Data("""
+		<?xml version="1.0" encoding="UTF-8"?>
+		<rss version="2.0">
+		  <channel>
+		    <title>Example</title>
+		    <link>https://example.com/</link>
+		    <item>
+		      <guid>item-superseded</guid>
+		      <title>Hello</title>
+		      <link>https://example.com/1</link>
+		    </item>
+		  </channel>
+		</rss>
+		""".utf8)
+
+		let dummySession = DownloadSession(delegate: DummyDownloadDelegate())
+		var capturedRefresher: LocalAccountRefresher?
+		var callCount = 0
+		let refresher = LocalAccountRefresher { urls in
+			guard let refresher = capturedRefresher, let url = urls.first else {
+				return
+			}
+			callCount += 1
+			let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+			if callCount == 1 {
+				// Start a slow parse task and do NOT complete downloadSession before the second refresh supersedes it.
+				refresher.downloadSession(dummySession, downloadDidComplete: url, response: response, data: rssData, error: nil)
+			} else {
+				// Let the old parse task finish while the second refresh is waiting, then finish the second refresh.
+				Task { @MainActor in
+					try? await Task.sleep(for: .milliseconds(150))
+					refresher.downloadSessionDidComplete(dummySession)
+				}
+			}
+		}
+		capturedRefresher = refresher
+		refresher.delegate = SlowDelegate()
+
+		let firstTask = Task { @MainActor in
+			await refresher.refreshFeeds([feed1])
+		}
+		try? await Task.sleep(for: .milliseconds(20))
+		let secondCompleted = await refresher.refreshFeeds([feed2])
+
+		#expect(await !firstTask.value)
+		#expect(secondCompleted)
 	}
 }

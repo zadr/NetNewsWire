@@ -80,6 +80,14 @@ public actor SyncDatabase {
 			Self.logger.error("\(#function, privacy: .public) — \(self.databasePath, privacy: .public) — \(error.localizedDescription, privacy: .public)")
 		}
 	}
+
+	public func deleteAllStatuses() {
+		do {
+			try SyncStatusTable.deleteAllStatuses(database: database)
+		} catch {
+			Self.logger.error("\(#function, privacy: .public) — \(self.databasePath, privacy: .public) — \(error.localizedDescription, privacy: .public)")
+		}
+	}
 }
 
 // MARK: - Private

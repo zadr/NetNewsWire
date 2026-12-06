@@ -27,24 +27,34 @@ import RSWeb
 		!isStarted || progressInfo.numberRemaining < 1
 	}
 
-	private var isStarted = false {
-		didSet {
-			if isStarted != oldValue {
-				progressInfo = ProgressInfo()
-			}
-		}
+	private let activeProgressInfosProvider: @MainActor () -> [ProgressInfo]
+
+	private var activeStartCount = 0
+	private var isStarted: Bool {
+		activeStartCount > 0
 	}
 
-	init() {
+	init(activeProgressInfosProvider: @escaping @MainActor () -> [ProgressInfo] = { AccountManager.shared.activeAccounts.map { $0.progressInfo } }) {
+		self.activeProgressInfosProvider = activeProgressInfosProvider
 		NotificationCenter.default.addObserver(self, selector: #selector(progressInfoDidChange(_:)), name: .progressInfoDidChange, object: nil)
 	}
 
 	func start() {
-		isStarted = true
+		activeStartCount += 1
+		if activeStartCount == 1 {
+			progressInfo = ProgressInfo()
+			updateProgressInfoFromActiveAccounts()
+		}
 	}
 
 	func stop() {
-		isStarted = false
+		guard activeStartCount > 0 else {
+			return
+		}
+		activeStartCount -= 1
+		if activeStartCount == 0 {
+			progressInfo = ProgressInfo()
+		}
 	}
 
 	@objc func progressInfoDidChange(_ notification: Notification) {
@@ -55,9 +65,15 @@ import RSWeb
 			return
 		}
 
+		updateProgressInfoFromActiveAccounts()
+	}
+}
+
+private extension CombinedRefreshProgress {
+	func updateProgressInfoFromActiveAccounts() {
 		let currentProgressInfo = progressInfo
 
-		let progressInfos = AccountManager.shared.activeAccounts.map { $0.progressInfo }
+		let progressInfos = activeProgressInfosProvider()
 		let updatedProgressInfo = ProgressInfo.combined(progressInfos)
 		var updatedNumberOfTasks = updatedProgressInfo.numberOfTasks
 		var updatedNumberCompleted = updatedProgressInfo.numberCompleted
@@ -78,9 +94,7 @@ import RSWeb
 									numberCompleted: updatedNumberCompleted,
 									numberRemaining: updatedNumberRemaining)
 	}
-}
 
-private extension CombinedRefreshProgress {
 	func reset() {
 		progressInfo = ProgressInfo()
 	}

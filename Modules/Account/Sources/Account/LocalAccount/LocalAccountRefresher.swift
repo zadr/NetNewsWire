@@ -60,6 +60,7 @@ import os
 	private var newArticlesCount = 0
 	private var updatedArticlesCount = 0
 	private var outstandingParseTasks = 0
+	private var refreshGeneration = 0
 	private var downloadSessionIsComplete = false
 
 	private var completion: ((Bool) -> Void)?
@@ -109,6 +110,13 @@ import os
 			}
 		}
 
+		// This refresh replaces any in-flight one, so resume its caller rather than stranding it.
+		if let previousCompletion = self.completion {
+			self.completion = nil
+			previousCompletion(false)
+		}
+
+		refreshGeneration += 1
 		feedsTotal = feeds.count
 		feedsSkipped = skippedFeeds.count
 		feedsErrored = 0
@@ -154,9 +162,11 @@ import os
 			urls.insert(url)
 		}
 
-		// This refresh replaces any in-flight one, so resume its caller rather than stranding it.
-		if let previousCompletion = self.completion {
-			previousCompletion(false)
+		guard !urls.isEmpty else {
+			downloadSessionIsComplete = true
+			self.completion = completion
+			completeRefreshIfReady()
+			return
 		}
 
 		self.completion = completion
@@ -266,7 +276,9 @@ import os
 		// Canceled downloads (such as on app suspension) were never checked, so don't
 		// update lastCheckDate or log them as feed errors.
 		if let error, error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled {
-			wasSuspendedDuringRefresh = true
+			if isSuspended {
+				wasSuspendedDuringRefresh = true
+			}
 			if let activityOwner {
 				ActivityLog.shared.didComplete(activityOwner, kind: ActivityKind.refreshFeedContent(feedURL: feed.url), message: "Canceled", durationIsSignificant: false)
 			}
@@ -332,11 +344,14 @@ import os
 			return
 		}
 
+		let parseGeneration = refreshGeneration
 		outstandingParseTasks += 1
 		Task { @MainActor in
 			defer {
-				self.outstandingParseTasks -= 1
-				self.completeRefreshIfReady()
+				if self.refreshGeneration == parseGeneration {
+					self.outstandingParseTasks = max(0, self.outstandingParseTasks - 1)
+					self.completeRefreshIfReady()
+				}
 			}
 
 			Self.logger.debug("LocalAccountRefresher: parsing feed for \(url.absoluteString)")

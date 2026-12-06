@@ -138,6 +138,13 @@ struct SyncStatusTable {
 		}
 	}
 
+	static func deleteAllStatuses(database: FMDatabase) throws {
+		let deleteSQL = "delete from \(name)"
+		guard database.executeUpdateInTransaction(deleteSQL) else {
+			throw database.syncDatabaseError(operation: "Clearing queued statuses")
+		}
+	}
+
 	static func insertStatuses(_ statuses: Set<SyncStatus>, database: FMDatabase) throws {
 		let operation = "Queueing \(statuses.count) statuses to send"
 		database.beginTransaction()

@@ -11,9 +11,10 @@ import os
 import Synchronization
 import RSCore
 
-// Retry on CKError.networkFailure (which is transient).
+// Retry on CKError.networkFailure (which is transient) and bounded service retryAfter delays.
 private let networkFailureRetryCount = 3
 private let networkFailureRetryDelay: TimeInterval = 3
+private let maxRetryAfterDelay: TimeInterval = 30
 
 public typealias CloudKitQueryPageHandler = @MainActor @Sendable ([CKRecord]) async -> Void
 
@@ -518,8 +519,12 @@ public extension CloudKitZone {
 						completion(.failure(CloudKitZoneError.userDeletedZone))
 
 					case .retry(let timeToWait):
-						await delaySeconds(timeToWait)
-						self.saveIfNew(records, retriesRemaining: retriesRemaining, completion: completion)
+						if retriesRemaining > 0 && timeToWait <= maxRetryAfterDelay {
+							await delaySeconds(timeToWait)
+							self.saveIfNew(records, retriesRemaining: retriesRemaining - 1, completion: completion)
+						} else {
+							completion(.failure(CloudKitError(error)))
+						}
 
 					case .limitExceeded:
 
@@ -785,9 +790,13 @@ public extension CloudKitZone {
 					case .userDeletedZone:
 						completion(.failure(CloudKitZoneError.userDeletedZone))
 					case .retry(let timeToWait):
-						Self.logger.debug("CloudKitZone: \(self.zoneID.zoneName, privacy: .public) zone modify retry in \(timeToWait) seconds")
-						await delaySeconds(timeToWait)
-						self.modify(recordsToSave: recordsToSave, recordIDsToDelete: recordIDsToDelete, completion: completion)
+						if retriesRemaining > 0 && timeToWait <= maxRetryAfterDelay {
+							Self.logger.debug("CloudKitZone: \(self.zoneID.zoneName, privacy: .public) zone modify retry in \(timeToWait) seconds")
+							await delaySeconds(timeToWait)
+							self.modify(recordsToSave: recordsToSave, recordIDsToDelete: recordIDsToDelete, retriesRemaining: retriesRemaining - 1, completion: completion)
+						} else {
+							completion(.failure(CloudKitError(error)))
+						}
 					case .limitExceeded:
 						guard recordsToSave.count + recordIDsToDelete.count > 1 else {
 							completion(.failure(CloudKitError(error)))
@@ -929,9 +938,13 @@ public extension CloudKitZone {
 				Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure .userDeletedZone")
 				completion(.failure(CloudKitZoneError.userDeletedZone))
 			case .retry(let timeToWait):
-				Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) zone fetch changes retry in \(timeToWait) seconds")
-				await delaySeconds(timeToWait)
-				self.fetchChangesInZone(retriesRemaining: retriesRemaining, completion: completion)
+				if retriesRemaining > 0 && timeToWait <= maxRetryAfterDelay {
+					Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) zone fetch changes retry in \(timeToWait) seconds")
+					await delaySeconds(timeToWait)
+					self.fetchChangesInZone(retriesRemaining: retriesRemaining - 1, completion: completion)
+				} else {
+					completion(.failure(CloudKitError(error)))
+				}
 			case .changeTokenExpired:
 				Self.logger.debug("CloudKitZone: fetchChangesInZone \(self.zoneID.zoneName, privacy: .public) failure .changeTokenExpired")
 				self.changeToken = nil

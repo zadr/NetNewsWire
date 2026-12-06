@@ -186,7 +186,8 @@ final class CloudKitArticlesZone: CloudKitZone {
 
 		var statusRecords = [CKRecord]()
 		var articleRecords = [CKRecord]()
-		var newRecords = [CKRecord]()
+		var newStatusRecords = [CKRecord]()
+		var newArticleRecords = [CKRecord]()
 		var deleteRecordIDs = [CKRecord.ID]()
 		var contentUploadCount = 0
 
@@ -199,10 +200,9 @@ final class CloudKitArticlesZone: CloudKitZone {
 				statusRecords.append(self.makeStatusRecord(statusUpdate))
 				articleRecords.append(self.makeArticleRecord(statusUpdate.article!))
 			case .new:
-				newRecords.append(self.makeStatusRecord(statusUpdate))
+				newStatusRecords.append(self.makeStatusRecord(statusUpdate))
 				if statusUpdate.article!.status.starred || syncUnreadContent {
-					newRecords.append(self.makeArticleRecord(statusUpdate.article!))
-					contentUploadCount += 1
+					newArticleRecords.append(self.makeArticleRecord(statusUpdate.article!))
 				} else {
 					Self.logger.debug("CloudKitArticlesZone: modifyArticles skipping content for unread article \(statusUpdate.articleID, privacy: .public)")
 				}
@@ -216,7 +216,7 @@ final class CloudKitArticlesZone: CloudKitZone {
 
 		await Task.detached(priority: .userInitiated) {
 			self.compressArticleRecords(articleRecords)
-			self.compressArticleRecords(newRecords)
+			self.compressArticleRecords(newArticleRecords)
 		}.value
 
 		// Statuses go first, and on their own. They're what sync correctness depends on, and
@@ -225,7 +225,7 @@ final class CloudKitArticlesZone: CloudKitZone {
 		// order: an article record references its status record.
 		do {
 			try await modify(recordsToSave: statusRecords, recordIDsToDelete: deleteRecordIDs)
-			try await saveIfNew(newRecords)
+			try await saveIfNew(newStatusRecords)
 		} catch {
 			try await handleModifyArticlesError(error, statusUpdates: statusUpdates)
 			return contentUploadCount
@@ -238,6 +238,15 @@ final class CloudKitArticlesZone: CloudKitZone {
 				contentUploadCount += articleRecords.count
 			} catch {
 				Self.logger.error("CloudKitArticlesZone: modifyArticles content upload failed: \(error.localizedDescription)")
+			}
+		}
+
+		if !newArticleRecords.isEmpty {
+			do {
+				try await saveIfNew(newArticleRecords)
+				contentUploadCount += newArticleRecords.count
+			} catch {
+				Self.logger.error("CloudKitArticlesZone: modifyArticles new content upload failed: \(error.localizedDescription)")
 			}
 		}
 
