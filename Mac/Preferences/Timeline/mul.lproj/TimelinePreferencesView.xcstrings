@@ -25,6 +25,18 @@
         }
       }
     },
+    "tlB-nU-0c1.title" : {
+      "comment" : "Class = \"NSButtonCell\"; title = \"Show Next button at bottom\"; ObjectID = \"tlB-nU-0c1\";",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Show Next button at bottom"
+          }
+        }
+      }
+    },
     "tlB-sP-0c1.title" : {
       "comment" : "Class = \"NSButtonCell\"; title = \"Show separators\"; ObjectID = \"tlB-sP-0c1\";",
       "extractionState" : "extracted_with_value",
@@ -350,13 +362,13 @@
       }
     },
     "tlN-cL-0c1.title" : {
-      "comment" : "Class = \"NSTextFieldCell\"; title = \"Feed icon size, thumbnails, rows, and separators apply only to the standard layout.\"; ObjectID = \"tlN-cL-0c1\";",
+      "comment" : "Class = \"NSTextFieldCell\"; title = \"Feed icon size, thumbnails, rows, separators, and the Next button apply only to the standard layout.\"; ObjectID = \"tlN-cL-0c1\";",
       "extractionState" : "extracted_with_value",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Feed icon size, thumbnails, rows, and separators apply only to the standard layout."
+            "value" : "Feed icon size, thumbnails, rows, separators, and the Next button apply only to the standard layout."
           }
         }
       }

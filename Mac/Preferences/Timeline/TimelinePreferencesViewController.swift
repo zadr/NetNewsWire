@@ -21,6 +21,7 @@ final class TimelinePreferencesViewController: NSViewController {
 	@IBOutlet var timelineShowSeparatorsButton: NSButton?
 	@IBOutlet var timelineFadeReadArticlesButton: NSButton?
 	@IBOutlet var timelineFeedNameAndDateAboveTitleButton: NSButton?
+	@IBOutlet var timelineShowNextUnreadButton: NSButton?
 
 	convenience init() {
 		self.init(nibName: "TimelinePreferencesView", bundle: nil)
@@ -51,6 +52,7 @@ final class TimelinePreferencesViewController: NSViewController {
 		updateTimelineShowSeparatorsButton()
 		updateTimelineFadeReadArticlesButton()
 		updateTimelineFeedNameAndDateAboveTitleButton()
+		updateTimelineShowNextUnreadButton()
 	}
 
 	// MARK: - Notifications
@@ -89,6 +91,10 @@ final class TimelinePreferencesViewController: NSViewController {
 
 	@objc func handleTimelineFeedNameAndDateAboveTitleDidChange(_ notification: Notification) {
 		updateTimelineFeedNameAndDateAboveTitleButton()
+	}
+
+	@objc func handleTimelineShowNextUnreadButtonDidChange(_ notification: Notification) {
+		updateTimelineShowNextUnreadButton()
 	}
 
 	// MARK: - Actions
@@ -143,6 +149,10 @@ final class TimelinePreferencesViewController: NSViewController {
 	@IBAction func timelineFeedNameAndDateAboveTitleDidChange(_ sender: NSButton) {
 		AppDefaults.timelineFeedNameAndDateAboveTitle = sender.state == .on
 	}
+
+	@IBAction func timelineShowNextUnreadButtonDidChange(_ sender: NSButton) {
+		AppDefaults.timelineShowNextUnreadButton = sender.state == .on
+	}
 }
 
 // MARK: - Private
@@ -159,6 +169,7 @@ private extension TimelinePreferencesViewController {
 		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineShowSeparatorsDidChange(_:)), name: .timelineShowSeparatorsDidChange, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineFadeReadArticlesDidChange(_:)), name: .timelineFadeReadArticlesDidChange, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineFeedNameAndDateAboveTitleDidChange(_:)), name: .timelineFeedNameAndDateAboveTitleDidChange, object: nil)
+		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineShowNextUnreadButtonDidChange(_:)), name: .timelineShowNextUnreadButtonDidChange, object: nil)
 	}
 
 	func updateTimelineFeedIconsPopup() {
@@ -196,5 +207,9 @@ private extension TimelinePreferencesViewController {
 
 	func updateTimelineFeedNameAndDateAboveTitleButton() {
 		timelineFeedNameAndDateAboveTitleButton?.state = AppDefaults.timelineFeedNameAndDateAboveTitle ? .on : .off
+	}
+
+	func updateTimelineShowNextUnreadButton() {
+		timelineShowNextUnreadButton?.state = AppDefaults.timelineShowNextUnreadButton ? .on : .off
 	}
 }

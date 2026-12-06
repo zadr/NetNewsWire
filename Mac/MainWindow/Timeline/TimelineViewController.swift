@@ -393,6 +393,7 @@ final class TimelineViewController: NSViewController, UndoableCommandRunner, Unr
 			NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineShowFullTitlesDidChange(_:)), name: .timelineShowFullTitlesDidChange, object: nil)
 			NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineFeedNameAndDateAboveTitleDidChange(_:)), name: .timelineFeedNameAndDateAboveTitleDidChange, object: nil)
 			NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineFadeReadArticlesDidChange(_:)), name: .timelineFadeReadArticlesDidChange, object: nil)
+			NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineShowNextUnreadButtonDidChange(_:)), name: .timelineShowNextUnreadButtonDidChange, object: nil)
 			NotificationCenter.default.addObserver(self, selector: #selector(handleMarkReadBehaviorDidChange(_:)), name: .markReadBehaviorDidChange, object: nil)
 			NotificationCenter.default.addObserver(self, selector: #selector(handleUnreadCountDidChange(_:)), name: .UnreadCountDidChange, object: nil)
 			if let scrollView = tableView.enclosingScrollView {
@@ -923,6 +924,10 @@ final class TimelineViewController: NSViewController, UndoableCommandRunner, Unr
 
 	@objc func handleTimelineFadeReadArticlesDidChange(_ notification: Notification) {
 		fadesReadArticles = AppDefaults.timelineFadeReadArticles
+	}
+
+	@objc func handleTimelineShowNextUnreadButtonDidChange(_ notification: Notification) {
+		updateNextUnreadFooter()
 	}
 
 	@objc func handleMarkReadBehaviorDidChange(_ notification: Notification) {
@@ -1613,13 +1618,13 @@ private extension TimelineViewController {
 		updateNextUnreadFooter()
 	}
 
-	/// The footer shows when another feed or folder has unread articles.
+	/// The footer shows when the setting is on and another feed or folder has unread articles.
 	func updateNextUnreadFooter() {
 		guard isViewLoaded, layout == .standard else {
 			return
 		}
 		var sidebarItem: SidebarItem?
-		if let representedObjects, !representedObjects.isEmpty, let nextSidebarItem = delegate?.timelineNextSidebarItemWithUnreadArticles(self) {
+		if AppDefaults.timelineShowNextUnreadButton, let representedObjects, !representedObjects.isEmpty, let nextSidebarItem = delegate?.timelineNextSidebarItemWithUnreadArticles(self) {
 			let isCurrentTimeline = representedObjects.contains { ($0 as? SidebarItem)?.sidebarItemID == nextSidebarItem.sidebarItemID }
 			if !isCurrentTimeline {
 				sidebarItem = nextSidebarItem

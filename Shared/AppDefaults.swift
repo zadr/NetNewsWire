@@ -39,6 +39,7 @@ enum AppDefaults {
 		static let timelineShowFullTitles = "timelineShowFullTitles"
 		static let timelineFadeReadArticles = "timelineFadeReadArticles"
 		static let timelineFeedNameAndDateAboveTitle = "timelineFeedNameAndDateAboveTitle"
+		static let timelineShowNextUnreadButton = "timelineShowNextUnreadButton"
 	}
 
 	/// Registered by both platforms. Each platform’s registerDefaults adds its own.
@@ -61,7 +62,8 @@ enum AppDefaults {
 			Key.timelineTextSize: TimelineTextSize.medium.rawValue,
 			Key.timelineShowFullTitles: false,
 			Key.timelineFadeReadArticles: false,
-			Key.timelineFeedNameAndDateAboveTitle: true
+			Key.timelineFeedNameAndDateAboveTitle: true,
+			Key.timelineShowNextUnreadButton: true
 		]
 	}
 
@@ -298,6 +300,17 @@ enum AppDefaults {
 		set {
 			UserDefaults.standard.set(newValue, forKey: Key.timelineFeedNameAndDateAboveTitle)
 			NotificationCenter.default.post(name: .timelineFeedNameAndDateAboveTitleDidChange, object: nil)
+		}
+	}
+
+	/// Button after the last article in the timeline that goes to the next feed or folder with unread articles.
+	static var timelineShowNextUnreadButton: Bool {
+		get {
+			UserDefaults.standard.bool(forKey: Key.timelineShowNextUnreadButton)
+		}
+		set {
+			UserDefaults.standard.set(newValue, forKey: Key.timelineShowNextUnreadButton)
+			NotificationCenter.default.post(name: .timelineShowNextUnreadButtonDidChange, object: nil)
 		}
 	}
 }

@@ -48,6 +48,7 @@ final class TimelineSettingsViewController: UICollectionViewController {
 		case numberOfLines
 		case fadeReadArticles
 		case feedNameAndDateAboveTitle
+		case showNextUnreadButton
 	}
 
 	private static let numberOfLinesChoices = 1...6
@@ -110,6 +111,7 @@ final class TimelineSettingsViewController: UICollectionViewController {
 		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineShowFullTitlesDidChange(_:)), name: .timelineShowFullTitlesDidChange, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineFadeReadArticlesDidChange(_:)), name: .timelineFadeReadArticlesDidChange, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineFeedNameAndDateAboveTitleDidChange(_:)), name: .timelineFeedNameAndDateAboveTitleDidChange, object: nil)
+		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineShowNextUnreadButtonDidChange(_:)), name: .timelineShowNextUnreadButtonDidChange, object: nil)
 
 		configureCollectionView()
 	}
@@ -240,6 +242,10 @@ final class TimelineSettingsViewController: UICollectionViewController {
 	}
 
 	@objc func handleTimelineFeedNameAndDateAboveTitleDidChange(_ notification: Notification) {
+		reloadLayoutRowsAndPreviews()
+	}
+
+	@objc func handleTimelineShowNextUnreadButtonDidChange(_ notification: Notification) {
 		reloadLayoutRowsAndPreviews()
 	}
 }
@@ -375,6 +381,11 @@ private extension TimelineSettingsViewController {
 			content.text = NSLocalizedString("Feed Name and Date Above Title", comment: "Timeline Layout: switch that shows the feed name and date above the title in the timeline")
 			configureSwitch(cell, isOn: AppDefaults.timelineFeedNameAndDateAboveTitle) { isOn in
 				AppDefaults.timelineFeedNameAndDateAboveTitle = isOn
+			}
+		case .showNextUnreadButton:
+			content.text = NSLocalizedString("Show Next Button at Bottom", comment: "Timeline Layout: switch that shows the Next button after the last article in the timeline")
+			configureSwitch(cell, isOn: AppDefaults.timelineShowNextUnreadButton) { isOn in
+				AppDefaults.timelineShowNextUnreadButton = isOn
 			}
 		}
 		cell.contentConfiguration = content

@@ -35,6 +35,18 @@ final class MainTimelineViewController: UIViewController, UndoableCommandRunner 
 			}
 		}
 	}
+	private var showsNextUnreadButton = AppDefaults.timelineShowNextUnreadButton {
+		didSet {
+			if showsNextUnreadButton != oldValue {
+				updateNextUnreadFooter()
+				invalidateLayoutForNextUnreadFooter()
+			}
+		}
+	}
+	/// The footer holds the Next button and, when marking read on scroll, the extra space after the last row.
+	private var showsNextUnreadFooter: Bool {
+		showsNextUnreadButton || markReadBehavior == .selectionAndScrolledPast
+	}
 	/// Rows under the navigation bar or above it at the last check. Rows past this count are newly scrolled past.
 	private var rowCountScrolledPast = 0
 	private var articlesPendingMarkReadOnScroll = [Article]()
@@ -245,6 +257,7 @@ final class MainTimelineViewController: UIViewController, UndoableCommandRunner 
 		fadesReadArticles = AppDefaults.timelineFadeReadArticles
 		feedNameAndDateAboveTitle = AppDefaults.timelineFeedNameAndDateAboveTitle
 		showsFullTitles = AppDefaults.timelineShowFullTitles
+		showsNextUnreadButton = AppDefaults.timelineShowNextUnreadButton
 
 		assert(collectionView?.refreshControl != nil)
 		collectionView?.refreshControl = UIRefreshControl()
@@ -880,6 +893,7 @@ private extension MainTimelineViewController {
 		NotificationCenter.default.addObserver(self, selector: #selector(handleUnreadCountDisplaySettingDidChange(_:)), name: .unreadCountDisplaySettingDidChange, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineFeedNameAndDateAboveTitleDidChange(_:)), name: .timelineFeedNameAndDateAboveTitleDidChange, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineShowFullTitlesDidChange(_:)), name: .timelineShowFullTitlesDidChange, object: nil)
+		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineShowNextUnreadButtonDidChange(_:)), name: .timelineShowNextUnreadButtonDidChange, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleThumbnailDidBecomeAvailable(_:)), name: .thumbnailDidBecomeAvailable, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleArticleThumbnailDownloadDidFail(_:)), name: .articleThumbnailDownloadDidFail, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(handleNetworkStatusDidChange(_:)), name: .networkStatusDidChange, object: nil)
@@ -917,7 +931,6 @@ private extension MainTimelineViewController {
 	private func configureCollectionView(_ dataSource: UICollectionViewDiffableDataSource<Int, Article>) {
 		var config = UICollectionLayoutListConfiguration(appearance: .plain)
 		config.headerMode = .none
-		config.footerMode = .supplementary
 		// System separators between rows, none above the first row or below the last. Each cell lines its separator up with its text.
 		config.itemSeparatorHandler = { [weak self] indexPath, sectionSeparatorConfiguration in
 			var separatorConfiguration = sectionSeparatorConfiguration
@@ -1054,8 +1067,9 @@ private extension MainTimelineViewController {
 		collectionView?.refreshControl?.addTarget(self, action: #selector(refreshAccounts(_:)), for: .valueChanged)
 		collectionView?.contentInsetAdjustmentBehavior = .automatic
 
-		let layout = UICollectionViewCompositionalLayout { _, layoutEnvironment in
-			let listConfig = config
+		let layout = UICollectionViewCompositionalLayout { [weak self] _, layoutEnvironment in
+			var listConfig = config
+			listConfig.footerMode = (self?.showsNextUnreadFooter ?? false) ? .supplementary : .none
 
 			let section = NSCollectionLayoutSection.list(using: listConfig, layoutEnvironment: layoutEnvironment)
 
@@ -1298,14 +1312,14 @@ private extension MainTimelineViewController {
 
 private extension MainTimelineViewController {
 
-	/// The footer’s button shows when another feed or folder has unread articles.
+	/// The footer’s button shows when the setting is on and another feed or folder has unread articles.
 	func updateNextUnreadFooter() {
 		guard isViewLoaded else {
 			return
 		}
 		var sidebarItem: SidebarItem?
 		// Search results aren’t a feed or folder to move on from.
-		if let coordinator, !coordinator.isSearching, let nextSidebarItem = coordinator.nextSidebarItemWithUnreadArticles(), nextSidebarItem.sidebarItemID != timelineFeed?.sidebarItemID {
+		if showsNextUnreadButton, let coordinator, !coordinator.isSearching, let nextSidebarItem = coordinator.nextSidebarItemWithUnreadArticles(), nextSidebarItem.sidebarItemID != timelineFeed?.sidebarItemID {
 			sidebarItem = nextSidebarItem
 		}
 		nextSidebarItemWithUnreadArticles = sidebarItem
@@ -1345,7 +1359,7 @@ private extension MainTimelineViewController {
 		}
 	}
 
-	/// The footer’s height depends on the Mark as Read setting.
+	/// The footer’s presence and height depend on the Next button and Mark as Read settings.
 	func invalidateLayoutForNextUnreadFooter() {
 		guard isViewLoaded, let collectionView else {
 			return
@@ -1390,7 +1404,7 @@ private extension MainTimelineViewController {
 	}
 
 	func invalidateNextUnreadFooterSize() {
-		guard let collectionView, collectionView.numberOfSections > 0 else {
+		guard showsNextUnreadFooter, let collectionView, collectionView.numberOfSections > 0 else {
 			return
 		}
 		let context = UICollectionViewLayoutInvalidationContext()
@@ -1542,6 +1556,10 @@ private extension MainTimelineViewController {
 		}
 		showsFullTitles = AppDefaults.timelineShowFullTitles
 		reloadAllCells()
+	}
+
+	@objc func handleTimelineShowNextUnreadButtonDidChange(_ notification: Notification) {
+		showsNextUnreadButton = AppDefaults.timelineShowNextUnreadButton
 	}
 
 	@objc func handleThumbnailDidBecomeAvailable(_ notification: Notification) {

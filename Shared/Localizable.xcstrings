@@ -1361,6 +1361,9 @@
     "Show feeds that haven’t updated in…" : {
       "comment" : "Show stale feeds text"
     },
+    "Show Next Button at Bottom" : {
+      "comment" : "Timeline Layout: switch that shows the Next button after the last article in the timeline"
+    },
     "Show Previews in Context Menus" : {
       "comment" : "Show Previews in Context Menus"
     },
