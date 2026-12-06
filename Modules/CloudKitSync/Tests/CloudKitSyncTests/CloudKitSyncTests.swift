@@ -102,4 +102,70 @@ struct CloudKitSyncTests {
 		])
 		#expect(!CloudKitZoneResult.containsNetworkFailure(partialWithoutNetworkFailure))
 	}
+
+	@Test @MainActor func fetchChangesAccumulatorCallbacksRunSafelyOffMainThread() async throws {
+		let zoneID = CKRecordZone.ID(zoneName: "Articles", ownerName: CKCurrentUserDefaultName)
+		let op = CKFetchRecordZoneChangesOperation(recordZoneIDs: [zoneID], configurationsByRecordZoneID: nil)
+		let accumulator = CloudKitFetchChangesOperationAccumulator(initialChangeToken: nil)
+
+		let (state, result) = await withCheckedContinuation { (continuation: CheckedContinuation<(UncheckedSendableBox<FetchChangesState>, Result<Void, Error>), Never>) in
+			accumulator.configure(operation: op, zoneName: zoneID.zoneName) { snapshot, result in
+				continuation.resume(returning: (snapshot, result))
+			}
+
+			let opBox = UncheckedSendableBox(value: op)
+
+			// Simulate CloudKit invoking all callbacks on a background queue.
+			DispatchQueue.global(qos: .utility).async {
+				let changedID = CKRecord.ID(recordName: "s|1", zoneID: zoneID)
+				let record = CKRecord(recordType: "ArticleStatus", recordID: changedID)
+				opBox.value.recordWasChangedBlock?(changedID, .success(record))
+
+				let deletedID = CKRecord.ID(recordName: "s|2", zoneID: zoneID)
+				opBox.value.recordWithIDWasDeletedBlock?(deletedID, "ArticleStatus")
+
+				opBox.value.recordZoneFetchResultBlock?(zoneID, .failure(CKError(.changeTokenExpired)))
+				opBox.value.fetchRecordZoneChangesResultBlock?(.success(()))
+			}
+		}
+
+		#expect(state.value.changedRecords.count == 1)
+		#expect(state.value.changedRecords.first?.recordID.recordName == "s|1")
+		#expect(state.value.deletedRecordKeys.count == 1)
+		#expect(state.value.deletedRecordKeys.first?.recordID.recordName == "s|2")
+		#expect((state.value.zoneError as? CKError)?.code == .changeTokenExpired)
+		let effective = CloudKitZoneResult.effectiveFetchChangesError(operationResult: result, zoneError: state.value.zoneError)
+		#expect((effective as? CKError)?.code == .changeTokenExpired)
+	}
+
+	@Test @MainActor func queryAccumulatorCallbacksRunSafelyOffMainThread() async throws {
+		let zoneID = CKRecordZone.ID(zoneName: "Articles", ownerName: CKCurrentUserDefaultName)
+		let query = CKQuery(recordType: "ArticleStatus", predicate: NSPredicate(value: true))
+		let op = CKQueryOperation(query: query)
+		let accumulator = CloudKitQueryOperationAccumulator()
+
+		let (recordsBox, result) = await withCheckedContinuation { (continuation: CheckedContinuation<(UncheckedSendableBox<[CKRecord]>, Result<CKQueryOperation.Cursor?, Error>), Never>) in
+			accumulator.configure(operation: op) { snapshot, result in
+				continuation.resume(returning: (snapshot, result))
+			}
+
+			let opBox = UncheckedSendableBox(value: op)
+
+			// Simulate CloudKit invoking query callbacks on a background queue.
+			DispatchQueue.global(qos: .utility).async {
+				let recordID = CKRecord.ID(recordName: "s|99", zoneID: zoneID)
+				let record = CKRecord(recordType: "ArticleStatus", recordID: recordID)
+				opBox.value.recordMatchedBlock?(recordID, .success(record))
+				opBox.value.queryResultBlock?(.success(nil))
+			}
+		}
+
+		#expect(recordsBox.value.count == 1)
+		#expect(recordsBox.value.first?.recordID.recordName == "s|99")
+		if case .success(let cursor) = result {
+			#expect(cursor == nil)
+		} else {
+			Issue.record("Expected .success(nil)")
+		}
+	}
 }

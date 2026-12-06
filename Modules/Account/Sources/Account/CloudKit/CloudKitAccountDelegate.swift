@@ -122,8 +122,10 @@ enum CloudKitAccountDelegateError: LocalizedError, Sendable {
 		Self.logger.debug("CloudKitAccountDelegate: \(#function, privacy: .public) did complete")
 	}
 
-	@objc func handleAppDidBecomeActive(_ note: Notification) {
-		lastNoChangeSyncDate = nil
+	@objc nonisolated func handleAppDidBecomeActive(_ note: Notification) {
+		Task { @MainActor in
+			lastNoChangeSyncDate = nil
+		}
 	}
 
 	// CKAccountChanged can arrive on any thread.
